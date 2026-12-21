@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Playback
 
@@ -80,13 +81,15 @@ struct PersonalLibrary: Codable, Equatable {
     }
 }
 
-enum LibraryError: LocalizedError {
-    case invalid, tooLarge, profileChanged
+enum LibraryError: LocalizedError, Equatable {
+    case invalid, tooLarge, tooManyEntries, profileChanged, libraryChanged
     var errorDescription: String? {
         switch self {
         case .invalid: "Choose an unmodified Velvet library export."
-        case .tooLarge: "This library exceeds the 8 MB import limit."
+        case .tooLarge: "This library exceeds the 8 MiB limit."
+        case .tooManyEntries: "Import allows 20 recent titles, 100 collections, 1,000 entries per list and 5,000 total entries including collections."
         case .profileChanged: "The active profile changed. Please try again."
+        case .libraryChanged: "The library or its settings changed. Please try again."
         }
     }
 }
@@ -98,25 +101,95 @@ struct LibraryArchive: Equatable, Codable {
     var personal: PersonalLibrary
     static let maxBytes = 8 * 1024 * 1024
 
+    @concurrent static func read(from url: URL) async throws -> Self {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        // Check the open file itself. A URL may cache an earlier size, and a
+        // non-regular file must not block a worker while opening or reading.
+        guard url.isFileURL else { throw LibraryError.invalid }
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { throw LibraryError.invalid }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw LibraryError.invalid }
+        guard info.st_size <= maxBytes else { throw LibraryError.tooLarge }
+        // Keep the read bounded even if the file grows after the size check.
+        let data = try file.read(upToCount: maxBytes + 1) ?? Data()
+        guard data.count <= maxBytes else { throw LibraryError.tooLarge }
+        guard data.count == info.st_size else { throw LibraryError.invalid }
+        try Task.checkCancellation()
+        return try decode(data)
+    }
+
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= maxBytes else { throw LibraryError.tooLarge }
-        func unique<T: Identifiable>(_ list: [T]) -> Bool { Set(list.map(\.id)).count == list.count }
-        func valid(_ item: RecentTitle) -> Bool { item.point.valid && SavedTitle(item).valid && (item.seasonInfo?.valid ?? true) }
-        guard let value = try? JSONDecoder().decode(Self.self, from: data), value.version == 1,
-              value.titles.count <= 20, unique(value.titles), value.titles.allSatisfy(valid),
-              unique(value.bookmarks), value.bookmarks.allSatisfy({
-                  valid($0.item) && !$0.name.isEmpty && $0.name.count <= 120 &&
-                  ($0.folder?.count ?? 0) <= 80 && ($0.notes?.count ?? 0) <= 2000
-              }), unique(value.personal.collections),
-              value.personal.collections.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 80 }),
-              ([value.personal.queue, value.personal.favourites] + value.personal.collections.map(\.items))
-                .allSatisfy({ unique($0) && $0.allSatisfy(\.valid) })
-        else { throw LibraryError.invalid }
+        guard let value = try? JSONDecoder().decode(Self.self, from: data) else { throw LibraryError.invalid }
+        try value.checkImportLimits()
+        try value.validate()
         return value
     }
 
+    func checkImportLimits() throws {
+        guard titles.count <= 20, personal.collections.count <= 100, bookmarks.count <= 1_000,
+              personal.queue.count <= 1_000, personal.favourites.count <= 1_000 else { throw LibraryError.tooManyEntries }
+        var total = titles.count + bookmarks.count + personal.queue.count + personal.favourites.count + personal.collections.count
+        for group in personal.collections {
+            guard group.items.count <= 1_000 else { throw LibraryError.tooManyEntries }
+            total += group.items.count
+        }
+        guard total <= 5_000 else { throw LibraryError.tooManyEntries }
+    }
+
+    private func validate() throws {
+        func unique<T: Identifiable>(_ list: [T]) -> Bool { Set(list.map(\.id)).count == list.count }
+        func valid(_ item: RecentTitle) -> Bool { item.point.valid && SavedTitle(item).valid && (item.seasonInfo?.valid ?? true) }
+        guard version == 1, titles.count <= 20, unique(titles), titles.allSatisfy(valid),
+              unique(bookmarks), bookmarks.allSatisfy({
+                  valid($0.item) && !$0.name.isEmpty && $0.name.count <= 120 &&
+                  ($0.folder?.count ?? 0) <= 80 && ($0.notes?.count ?? 0) <= 2000
+              }), unique(personal.collections),
+              personal.collections.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 80 }),
+              ([personal.queue, personal.favourites] + personal.collections.map(\.items))
+                .allSatisfy({ unique($0) && $0.allSatisfy(\.valid) })
+        else { throw LibraryError.invalid }
+    }
+
+    // Existing local libraries and their backups may predate the import limits.
+    func exportData() throws -> Data {
+        try validate()
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= Self.maxBytes else { throw LibraryError.tooLarge }
+        return data
+    }
+
+    enum Change {
+        case merge(LibraryArchive)
+        case restore(Data, profile: String)
+
+        @concurrent func prepare(current: LibraryArchive, historyEnabled: Bool) async throws -> LibraryArchive? {
+            try Task.checkCancellation()
+            var result = current
+            switch self {
+            case .merge(let incoming):
+                try current.checkImportLimits()
+                try incoming.checkImportLimits()
+                result.merge(incoming, historyEnabled: historyEnabled)
+                try result.checkImportLimits()
+            case .restore(let data, let key):
+                let backups = try JSONDecoder().decode([String: [LibraryArchive]].self, from: data)
+                guard let backup = backups[key]?.first else { throw LibraryError.invalid }
+                result = backup
+                if !historyEnabled { result.titles = [] }
+            }
+            guard result != current else { return nil }
+            _ = try result.exportData()
+            return result
+        }
+    }
+
     /// Keep local order, edits and playback positions. Re-imports are idempotent.
-    mutating func merge(_ incoming: Self, historyEnabled: Bool) {
+    private mutating func merge(_ incoming: Self, historyEnabled: Bool) {
         func append<T: Identifiable>(_ other: [T], to list: inout [T]) {
             var known = Set(list.map(\.id))
             for item in other where known.insert(item.id).inserted { list.append(item) }
@@ -128,10 +201,15 @@ struct LibraryArchive: Equatable, Codable {
         append(incoming.bookmarks, to: &bookmarks)
         append(incoming.personal.queue, to: &personal.queue)
         append(incoming.personal.favourites, to: &personal.favourites)
+        var indices: [UUID: Int] = [:]
+        for (index, group) in personal.collections.enumerated() { indices[group.id] = index }
         for group in incoming.personal.collections {
-            if let index = personal.collections.firstIndex(where: { $0.id == group.id }) {
+            if let index = indices[group.id] {
                 append(group.items, to: &personal.collections[index].items)
-            } else { personal.collections.append(group) }
+            } else {
+                indices[group.id] = personal.collections.count
+                personal.collections.append(group)
+            }
         }
     }
 }
