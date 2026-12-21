@@ -39,6 +39,67 @@ struct UpdateFeedTests {
         }
     }
 
+    @MainActor @Test(arguments: [true, false])
+    func installerAndFinderUseOnlyThePrivateCopy(opened: Bool) async throws {
+        let feed = try UpdateFeed(manifest: signed(release), publicKey: publicKey)
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let export = folder.appending(component: "My Download.dmg")
+        let data = Data("abc".utf8)
+        var target: URL?
+        var revealed: URL?
+        let result = try await UpdateSheet.saveAndOpen(data, to: export, release: feed, open: { url in
+            target = url
+            #expect((try? Data(contentsOf: export)) == data)
+            // A change to the export at handoff must leave the installation untouched.
+            do { try Data("new".utf8).write(to: export, options: .atomic) }
+            catch { Issue.record(error) }
+            return opened
+        }, reveal: { revealed = $0 })
+
+        let installer = try #require(target)
+        let directory = installer.deletingLastPathComponent()
+        try #require(directory.lastPathComponent.hasPrefix("Velvet-") && directory.deletingLastPathComponent() == files.temporaryDirectory)
+        defer { try? files.removeItem(at: directory) }
+        #expect(result == opened)
+        #expect(revealed == (opened ? nil : installer))
+        #expect(installer.lastPathComponent == feed.filename)
+        let attributes = try files.attributesOfItem(atPath: directory.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o700)
+        #expect(try Data(contentsOf: export) == Data("new".utf8))
+        try feed.verify(Data(contentsOf: installer))
+    }
+
+    @MainActor @Test func unverifiedInstallerIsNeitherExportedNorOpened() async throws {
+        let feed = try UpdateFeed(manifest: signed(release), publicKey: publicKey)
+        let export = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        try Data("existing".utf8).write(to: export, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: export) }
+        await #expect(throws: UpdateFeed.Failure.installer) {
+            _ = try await UpdateSheet.saveAndOpen(Data("abd".utf8), to: export, release: feed,
+                open: { _ in Issue.record("Opened an unverified installer"); return false },
+                reveal: { _ in Issue.record("Revealed an unverified installer") })
+        }
+        #expect(try Data(contentsOf: export) == Data("existing".utf8))
+    }
+
+    @MainActor @Test func failedOrCancelledExportDoesNotHandOffAnInstaller() async throws {
+        let feed = try UpdateFeed(manifest: signed(release), publicKey: publicKey)
+        let missing = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        func save() async throws -> Bool {
+            try await UpdateSheet.saveAndOpen(Data("abc".utf8), to: missing.appending(component: feed.filename),
+                release: feed, open: { _ in Issue.record("Opened after export failure"); return false },
+                reveal: { _ in Issue.record("Revealed after export failure") })
+        }
+        await #expect(throws: CocoaError.self) { _ = try await save() }
+        let cancelled = Task { @MainActor in try await save() }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+        #expect(!FileManager.default.fileExists(atPath: missing.path))
+    }
+
     @Test func signatureCoversOriginalPayloadBytesAndRequiresTrustedKey() throws {
         let data = try signed(release)
         let otherKey = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
