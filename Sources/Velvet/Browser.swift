@@ -26,6 +26,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             if let selection = episodeSelection, selection.path != url?.path { episodeSelection = nil }
         }
     }
+    @Published private(set) var hasStartedNavigation = false
     @Published private(set) var loading = false
     @Published private(set) var progress = 0.0
     @Published private(set) var document = 0
@@ -510,6 +511,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if !hasStartedNavigation { hasStartedNavigation = true }
         failure = nil
     }
 
