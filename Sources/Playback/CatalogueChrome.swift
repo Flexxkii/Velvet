@@ -1,4 +1,49 @@
 package enum CatalogueChrome {
+    // Use the active Netflix page for an explicit, canonical watch request.
+    // The URL changes synchronously. A previous preview is never proof that
+    // Netflix accepted the route, even while the new player is mounting.
+    package static let openPlayer = #"""
+        if (location.origin !== 'https://www.netflix.com' || location.href !== source ||
+            !['/browse','/browse/genre/83','/browse/genre/34399','/latest'].includes(location.pathname) ||
+            location.search || location.hash || document.readyState === 'loading' ||
+            !/^https:\/\/www\.netflix\.com\/watch\/[0-9]{1,16}$/.test(destination)) return 'unavailable';
+        const gates = 'dialog[open],[role=dialog],[role=alertdialog],.profiles-gate-container,' +
+            '[data-uia*="profile-gate"],[data-uia*="profiles-gate"],input[type=password],' +
+            'input[type=email],input[autocomplete=username],input[autocomplete=one-time-code]';
+        const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+        const gated = () => [...document.querySelectorAll(gates)].some(visible);
+        if (gated()) return 'unavailable';
+        if (!document.querySelector('nav[data-uia="navigation"] a[href],.main-header .navigation-tab a[href]'))
+            return 'unavailable';
+        if (![...document.links].some(a => a.origin === location.origin && visible(a) &&
+            (/^\/(title|watch)\/\d+$/.test(a.pathname) || /[?&]jbv=\d+/.test(a.search)))) return 'unavailable';
+
+        const roots = '.watch-video,[data-uia="player"],.watch-video--loading-view';
+        const existing = new WeakSet(document.querySelectorAll(roots));
+        const previews = new WeakSet(document.querySelectorAll('video'));
+        const mounted = () => [...document.querySelectorAll(roots)].some(el => !existing.has(el) && visible(el)) &&
+            ![...document.querySelectorAll('video')].some(v => previews.has(v) && visible(v));
+        const route = {source, destination, previews, mounted, gated};
+        window.velvetWatchRoute = route;
+        history.pushState(null, '', destination);
+        window.dispatchEvent(new PopStateEvent('popstate', {state:null}));
+        const until = performance.now() + 900;
+        do {
+            if (location.href !== destination || window.velvetWatchRoute !== route) return 'departed';
+            if (gated()) return 'gated';
+            if (mounted()) return 'player';
+            await new Promise(resolve => setTimeout(resolve, 30));
+        } while (performance.now() < until);
+        return 'reload';
+        """#
+
+    // History can move back even when the page ignores the popstate event.
+    package static let playerStillVisible = #"""
+        const route = window.velvetWatchRoute;
+        return location.href === destination && route?.source === destination &&
+            route.destination === source && !route.gated() && route.mounted();
+        """#
+
     // Let Netflix handle a section switch in the current document when its
     // own navigation offers one unambiguous link. The caller verifies the move.
     package static let followLink = #"""
