@@ -27,38 +27,6 @@ extension Catalogue {
     }
 }
 
-@MainActor
-final class WindowControls: ObservableObject {
-    @Published var columns = NavigationSplitViewVisibility.all
-    @Published var showingInfo = false
-    @Published var floating = false
-    @Published var searchRequested = false
-    private var beforePlayback: NavigationSplitViewVisibility?
-
-    func focusSearch() {
-        // The split view restores its old first responder when revealing a column.
-        // Wait for that transition before moving focus out of the web player.
-        guard columns == .detailOnly else { searchRequested = true; return }
-        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(animate ? .default : nil, completionCriteria: .removed) {
-            columns = .all
-        } completion: {
-            if self.columns == .all { self.searchRequested = true }
-        }
-    }
-
-    func playerChanged(active: Bool, hideSidebar: Bool) {
-        showingInfo = false
-        if active, hideSidebar {
-            beforePlayback = columns
-            columns = .detailOnly
-        } else if !active, let previous = beforePlayback {
-            columns = previous
-            beforePlayback = nil
-        }
-    }
-}
-
 struct Sidebar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
@@ -211,12 +179,20 @@ struct NavigationCommands: Commands {
             }
         }
         CommandMenu("Playback") {
+            Button("Play or Pause") { browser.transport(.toggle) }
+                .disabled(!browser.isPlayer || browser.failure != nil)
+            Button(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player",
+                   action: controls.toggleMiniPlayer)
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(!browser.canShowInfo || controls.fullScreen)
+            Divider()
             Toggle("Playback Information", isOn: $controls.showingInfo)
                 .keyboardShortcut("i").disabled(!browser.canShowInfo)
             Toggle("Immersive Playback", isOn: $immersivePlayback)
                 .keyboardShortcut("i", modifiers: [.command, .shift])
             Toggle("Keep on Top", isOn: $controls.floating)
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(controls.miniPlayer)
             Divider()
             Button("Play Test Episode – Our Planet II") { browser.load(Browser.episode) }
         }

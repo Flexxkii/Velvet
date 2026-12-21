@@ -11,6 +11,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var url: URL?
     @Published private(set) var loading = false
     @Published private(set) var progress = 0.0
+    @Published private(set) var document = 0
     @Published private(set) var fullscreenState = WKWebView.FullscreenState.notInFullscreen
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
@@ -62,6 +63,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         if failure != nil { load(retryURL) } else { webView.reload() }
     }
 
+    func transport(_ command: TransportCommand) {
+        guard isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
+        webView.callAsyncJavaScript(PlayerReadout.transport,
+            arguments: ["action": command.rawValue, "expectedPath": url.path],
+            in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func pauseForMinimize() {
+        guard isPlayer, failure == nil, webView.url == url else { return }
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+    }
+
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         // Only Netflix can take over the app window. Subframes retain WebKit's normal policy.
@@ -94,6 +107,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     // A new document needs its own sheet. History changes inside the same
     // document are handled by CinemaWindow's URL observation.
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+        document += 1
         updateCatalogue(sidebarVisible: sidebarVisible)
     }
 
@@ -123,15 +137,26 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 }
 
 final class CinemaWebView: WKWebView {
-    var search: (() -> Void)?
+    weak var controls: WindowControls?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // The Netflix player treats even modified F keys as a full-screen request.
-        // Give the Mac search command priority, and keep plain F for the player.
-        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
-           event.charactersIgnoringModifiers == "f", fullscreenState == .notInFullscreen, let search {
-            search()
-            return true
+        // Netflix consumes modified F and M as full screen and mute. Route Mac
+        // equivalents first, leaving plain F and M with the player.
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if fullscreenState == .notInFullscreen, let controls {
+            if flags == .command && key == "f" {
+                controls.focusSearch()
+                return true
+            }
+            if key == "m" && flags == [.command, .shift] && NetflixURL.isPlayer(url) {
+                if !event.isARepeat { controls.toggleMiniPlayer() }
+                return true
+            }
+            if key == "m" && flags == .command && !controls.fullScreen {
+                window?.performMiniaturize(nil)
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -139,9 +164,9 @@ final class CinemaWebView: WKWebView {
 
 struct PlayerView: NSViewRepresentable {
     let browser: Browser
-    let search: () -> Void
+    let controls: WindowControls
     func makeNSView(context: Context) -> WKWebView {
-        browser.webView.search = search
+        browser.webView.controls = controls
         return browser.webView
     }
     func updateNSView(_ view: WKWebView, context: Context) {}

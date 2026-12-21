@@ -5,8 +5,7 @@ import WebKit
 @MainActor
 struct PlayerReadoutTests {
     // An in-memory page with no network resources or persistent data.
-    private func read(_ markup: String, on route: String = "/watch/81236554",
-                      details: Bool = true) async throws -> [String: String] {
+    private func fixture(_ markup: String, on route: String) async throws -> WKWebView {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -19,6 +18,12 @@ struct PlayerReadoutTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(!view.isLoading && view.url == base)
+        return view
+    }
+
+    private func read(_ markup: String, on route: String = "/watch/81236554",
+                      details: Bool = true, session: Bool = false) async throws -> [String: String] {
+        let view = try await fixture(markup, on: route)
         // Supply media properties on local fixtures in the same isolated world as the readout.
         let script = """
             for (const video of document.querySelectorAll('video[data-state]')) {
@@ -31,7 +36,7 @@ struct PlayerReadoutTests {
                     readyState: {value: state === 'Playing' ? 3 : 2}
                 });
             }
-            \(PlayerReadout.script(includeDiagnostics: details))
+            \(PlayerReadout.script(includeDiagnostics: details, includeSession: session))
             """
         let value = try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
         return try #require(value as? [String: String])
@@ -107,5 +112,73 @@ struct PlayerReadoutTests {
         let report = try #require(data["report"])
         let stats = try #require(PlaybackStats(report))
         #expect(stats.isDolbyVision && !stats.is4K)
+    }
+
+
+    @Test(.timeLimit(.minutes(1))) func titleAndProgressOnWatchOnly() async throws {
+        let markup = """
+        <div data-uia="video-title"><h4>Our Planet</h4><span>Chapter 1</span></div>
+        <button data-uia="control-play-pause-play">Play</button>
+        <video data-state="Paused"></video>
+        """
+        let data = try await read(markup, details: false, session: true)
+        #expect(data["title"] == "Our Planet · Chapter 1")
+        #expect(data["position"] == "0" && data["rate"] == "1")
+        #expect(data["duration"] == nil && data["startupPending"] == nil)
+        #expect(try await read(markup, on: "/login", session: true).isEmpty)
+        let startup = try await read("<video data-state='Paused'></video>", session: true)
+        #expect(startup["startupPending"] == "1")
+        let blocked = try await read("<div role='dialog'>Wait</div>", session: true)
+        #expect(blocked["blocked"] == "1" && blocked["startupPending"] == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func filtersAudioTrackMetadata() async throws {
+        let sample = """
+        <textarea>Playing bitrate (a/v): 192 / 2114 (1920x1080)
+        Audio Track: Language: private Codec: audio/mp4;codecs=ec-3 Channels: 5.1 ID: private
+        Video Track: Codec: video/mp4;codecs=dvhe.05.01 (private)</textarea>
+        """
+        let data = try await read(sample)
+        let report = try #require(data["report"])
+        #expect(!report.contains("private"))
+        let stats = try #require(PlaybackStats(report))
+        #expect(stats.audioCodec == "ec-3" && stats.audioChannels == "5.1" && stats.isDolbyVision)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func transportOnlyAffectsCurrentVisibleVideo() async throws {
+        let view = try await fixture("<video hidden></video><video></video>", on: "/watch/123")
+        _ = try await view.evaluateJavaScript("""
+            for (const v of document.querySelectorAll('video')) {
+                v.running = false;
+                Object.defineProperties(v, {
+                    videoWidth: {value: 1920}, videoHeight: {value: 1080},
+                    paused: {get: () => !v.running}
+                });
+                v.play = () => { v.running = true };
+                v.pause = () => { v.running = false };
+            }
+            true;
+            """, in: nil, contentWorld: .defaultClient)
+        func send(_ action: String, _ route: String = "/watch/123") async throws -> [Bool] {
+            _ = try await view.callAsyncJavaScript(PlayerReadout.transport,
+                arguments: ["action": action, "expectedPath": route], in: nil, contentWorld: .defaultClient)
+            let states = try await view.evaluateJavaScript(
+                "Array.from(document.querySelectorAll('video'), v => v.running)", in: nil, contentWorld: .defaultClient)
+            return try #require(states as? [Bool])
+        }
+        #expect(try await send("play", "/watch/456") == [false, false])
+        #expect(try await send("play") == [false, true])
+        #expect(try await send("play") == [false, true])
+        #expect(try await send("toggle") == [false, false])
+        #expect(try await send("toggle") == [false, true])
+        _ = try await view.evaluateJavaScript("""
+            document.body.insertAdjacentHTML('beforeend', '<div role="dialog">Continue?</div>')
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(try await send("pause") == [false, false])
+        #expect(try await send("play") == [false, false])
+        _ = try await view.evaluateJavaScript("""
+            document.querySelector('[role="dialog"]').outerHTML = '<button disabled data-uia="control-play-pause-play">Play</button>'
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(try await send("toggle") == [false, false])
     }
 }

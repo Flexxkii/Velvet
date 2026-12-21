@@ -6,7 +6,8 @@ struct PlaybackStatsTests {
         let stats = try #require(PlaybackStats("""
             Rendering state: Playing
             Playing bitrate (a/v): 128 / 11388 (3840x2160)
-            Buffering bitrate (a/v): 128 / 17680
+            Buffering bitrate (a/v): 192 / 17680
+            Audio Track: Codec: audio/mp4;codecs=ec-3 Channels: 5.1
             Video Track: Codec: video/mp4;codecs=dvhe.05.01 (hevc, dv, prk)
             HDR support: true (media-capabilities)
             """))
@@ -14,6 +15,9 @@ struct PlaybackStatsTests {
         #expect(stats.width == 3840)
         #expect(stats.height == 2160)
         #expect(stats.videoKbps == 11388)
+        #expect(stats.audioKbps == 128)
+        #expect(stats.audioCodec == "ec-3")
+        #expect(stats.audioChannels == "5.1")
         #expect(stats.codec == "dvhe.05.01")
         #expect(stats.hdrSupported == true)
         #expect(stats.is4K)
@@ -54,6 +58,8 @@ struct PlaybackStatsTests {
         #expect(stats.hdrSupported == true)
         #expect(stats.isPlaying == false)
         #expect(stats.videoKbps == 2300)
+        #expect(stats.audioCodec == "mp4a.40.2")
+        #expect(stats.audioChannels == nil)
         #expect(stats.width == nil)
         #expect(stats.height == nil)
         #expect(!stats.is4K)
@@ -88,8 +94,30 @@ struct PlaybackStatsTests {
         #expect(stats.frameRate == 24)
         #expect(stats.droppedFrames == 3)
         #expect(stats.totalFrames == nil)
+        #expect(stats.droppedFrameFraction == nil)
         #expect(stats.hdrSupported == nil)
         #expect(!stats.is4K && !stats.isDolbyVision)
+    }
+
+    @Test func dropFractionNeedsConsistentCounters() {
+        func fraction(_ dropped: Int, _ total: Int) -> Double? {
+            PlaybackStats("Total Dropped Frames: \(dropped)\nTotal Frames: \(total)")?.droppedFrameFraction
+        }
+        #expect(fraction(0, 0) == nil)
+        #expect(fraction(2, 1) == nil)
+        #expect(fraction(0, 50) == 0)
+        #expect(fraction(1, 50) == 0.02)
+    }
+
+    @Test func audioAndInvalidProfilesDoNotImplyDolbyVision() throws {
+        let stats = try #require(PlaybackStats("""
+            Audio Track: Codec: "ec-3" Channels: 5.1
+            Video Track: Codec: video/mp4;codecs=dvhe.unknown
+            HDR support: true
+            """))
+        #expect(stats.audioCodec == "ec-3")
+        #expect(stats.audioKbps == nil)
+        #expect(!stats.isDolbyVision && !stats.is4K)
     }
 
     @Test(arguments: [
