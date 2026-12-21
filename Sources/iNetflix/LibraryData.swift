@@ -6,7 +6,10 @@ struct SavedTitle: Codable, Equatable, Identifiable {
     let path: String
     let name: String
     let artwork: URL?
-    var id: String { path }
+    var duration: Double?
+    var episode: EpisodeReference?
+    var id: String { episode.map { path + "#" + $0.id } ?? path }
+    var isEpisode: Bool { episode != nil || name.contains(" · E") || name.contains(" · Chapter ") || name.contains(" · Season ") }
     var url: URL { Catalogue.home.url.deletingLastPathComponent().appending(path: path) }
 
     init(path: String, name: String, artwork: URL? = nil) {
@@ -17,11 +20,14 @@ struct SavedTitle: Codable, Equatable, Identifiable {
 
     init(_ title: RecentTitle) {
         self.init(path: title.id, name: title.name, artwork: title.artwork)
+        duration = title.point.duration
     }
 
     var valid: Bool {
         path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil &&
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 512 &&
+        (episode?.valid ?? true) &&
+        (duration.map { $0.isFinite && $0 > 0 && $0 <= 604_800 } ?? true) &&
         (artwork == nil || RecentTitle.imageURL(artwork?.absoluteString) != nil)
     }
 }
@@ -38,6 +44,14 @@ struct PersonalLibrary: Codable, Equatable {
     var collections: [TitleCollection] = []
 
     func next(after path: String) -> SavedTitle? { queue.first { $0.id != path } }
+
+    enum Placement { case next, last }
+
+    mutating func enqueue(_ item: SavedTitle, at placement: Placement) {
+        guard item.valid else { return }
+        queue.removeAll { $0.id == item.id }
+        queue.insert(item, at: placement == .next ? 0 : queue.count)
+    }
 
     mutating func toggle(_ title: SavedTitle, in section: LibrarySection) {
         guard title.valid else { return }

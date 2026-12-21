@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WebKit
 import Playback
@@ -8,7 +9,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     static let episode = URL(string: "https://www.netflix.com/watch/81236554")!
 
     let webView: CinemaWebView
-    @Published private(set) var url: URL?
+    weak var replay: SmartReplay?
+    private var urlObserver: AnyCancellable?
+    @Published private(set) var url: URL? {
+        didSet {
+            if NetflixURL.isPlayer(oldValue), NetflixURL.isPlayer(url), oldValue?.path != url?.path {
+                // A Netflix episode change can replace the video in place
+                // between successive samples of an uninterrupted session.
+                wasPlaying = false
+                transportPaused = false
+            }
+            if let selection = episodeSelection, selection.path != url?.path { episodeSelection = nil }
+        }
+    }
     @Published private(set) var loading = false
     @Published private(set) var progress = 0.0
     @Published private(set) var document = 0
@@ -23,6 +36,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var library: LibrarySection?
     private(set) var transportPaused = false
     private var wasPlaying = false
+    @Published var episodeRequest: EpisodeRequest?
+    var episodeSelection: EpisodeSelection?
+    let quickAdd = QuickAddHandler()
+
+    func cancelPendingSeek() {
+        pendingPosition = nil
+        pendingScene = nil
+        requestedPlay = nil
+    }
 
     func observeTransport(_ reading: Reading) {
         if reading.playingVideo != wasPlaying {
@@ -32,6 +54,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func showLibrary(_ section: LibrarySection) {
+        episodeRequest = nil
         guard fullscreenState == .notInFullscreen else { return }
         if library == nil {
             pausePlayback()
@@ -108,12 +131,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         config.userContentController.addUserScript(WKUserScript(
             source: PlayerReadout.shortcuts + ";\n" + LanguageReadout.manualChoices, injectionTime: .atDocumentStart,
             forMainFrameOnly: true, in: .defaultClient))
+        config.userContentController.add(quickAdd, contentWorld: .defaultClient, name: "queueCard")
+        config.userContentController.addUserScript(WKUserScript(
+            source: CardReadout.listener, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         webView = CinemaWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
+        quickAdd.browser = self
         webView.allowsBackForwardNavigationGestures = true
         webView.underPageBackgroundColor = .black
-        webView.publisher(for: \.url).removeDuplicates().assign(to: &$url)
+        urlObserver = webView.publisher(for: \.url).removeDuplicates().sink { [weak self] value in
+            self?.url = value
+        }
         webView.publisher(for: \.isLoading).removeDuplicates().assign(to: &$loading)
         webView.publisher(for: \.fullscreenState).removeDuplicates().assign(to: &$fullscreenState)
         webView.publisher(for: \.estimatedProgress).removeDuplicates().assign(to: &$progress)
@@ -123,6 +152,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func load(_ destination: URL) {
+        episodeRequest = nil
+        episodeSelection = nil
         closeLibrary()
         transportPaused = false
         pendingPosition = nil
@@ -137,12 +168,25 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         load(destination.url)
     }
 
-    func back() { if library != nil { closeLibrary() } else { webView.goBack() } }
-    func forward() { webView.goForward() }
+    func back() {
+        episodeRequest = nil
+        episodeSelection = nil
+        if library != nil { closeLibrary() } else { webView.goBack() }
+    }
+
+    func forward() {
+        episodeRequest = nil
+        episodeSelection = nil
+        webView.goForward()
+    }
 
     func reload() {
+        episodeRequest = nil
+        episodeSelection = nil
         closeLibrary()
-        if failure != nil { load(retryURL) } else { webView.reload() }
+        if failure != nil { load(retryURL) }
+        else if url == nil { load(Self.home) }
+        else { webView.reload() }
     }
 
     func play(_ item: SavedTitle) {
@@ -294,16 +338,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         guard library == nil, isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
         if command == .pause || command == .toggle || command == .play {
             transportPaused = command == .pause || (command == .toggle && wasPlaying)
-            if transportPaused { requestedPlay = nil }
+            if transportPaused { requestedPlay = nil; replay?.interruptStart() }
         }
         if command == .backward || command == .forward { pendingPosition = nil; pendingScene = nil }
         webView.callAsyncJavaScript(PlayerReadout.transport,
-            arguments: ["action": command.rawValue, "expectedPath": url.path],
+            arguments: ["action": command.rawValue, "expectedPath": url.path, "interval": SkipInterval.seconds(for: command)],
             in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func pausePlayback() {
         guard isPlayer, failure == nil, webView.url == url else { return }
+        replay?.interruptStart()
         requestedPlay = nil
         transportPaused = true
         webView.pauseAllMediaPlayback(completionHandler: nil)
@@ -342,6 +387,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     // document are handled by CinemaWindow's URL observation.
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
         document += 1
+        episodeSelection = nil
         transportPaused = false
         wasPlaying = false
         notice = nil
@@ -402,7 +448,7 @@ final class CinemaWebView: WKWebView {
             }
             if owner?.sheet == nil, !controls.miniPlayer, let key,
                (flags == .command && ["k", "e", "b"].contains(key)) ||
-                (flags == [.command, .shift] && ["a", "s"].contains(key)) {
+                (flags == [.command, .shift] && ["a", "s", "p", "r"].contains(key)) {
                 // Let the menu validate and handle these before Netflix sees them.
                 if event.isARepeat { return true }
                 return NSApp.mainMenu?.performKeyEquivalent(with: event) == true

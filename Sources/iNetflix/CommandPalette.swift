@@ -2,10 +2,14 @@ import Accessibility
 import Playback
 import SwiftUI
 
+enum SearchFilter: String, CaseIterable {
+    case all = "All", films = "Films", episodes = "Episodes", bookmarks = "Bookmarks"
+}
+
 struct QuickAction: Identifiable {
     enum Target: Hashable {
         case library(LibrarySection), title(String), scene(UUID), catalogue(Catalogue), search(URL), sheet(AppSheet)
-        case transport(TransportCommand), info, mini, languages, subtitles, settings
+        case transport(TransportCommand), info, mini, languages, subtitles, settings, replay, suggestion(String)
     }
 
     let id: Target
@@ -14,19 +18,28 @@ struct QuickAction: Identifiable {
     let detail: String
     let shortcut: String
     let enabled: Bool
+    var item: SavedTitle? = nil
+    var progress: Double? = nil
+    var keywords = ""
 
     init(_ id: Target, _ name: String, _ symbol: String, _ shortcut: String = "",
-         detail: String = "", enabled: Bool = true) {
+         detail: String = "", enabled: Bool = true, item: SavedTitle? = nil,
+         progress: Double? = nil, keywords: String = "") {
         self.id = id
         self.name = name
         self.symbol = symbol
         self.detail = detail
         self.shortcut = shortcut
         self.enabled = enabled
+        self.item = item
+        self.progress = progress
+        self.keywords = keywords
     }
 
     static func results(query: String, titles: [RecentTitle], bookmarks: [SceneBookmark],
-                        player: Bool, recognized: Bool, mini: Bool, fullScreen: Bool) -> [Self] {
+                        player: Bool, recognized: Bool, mini: Bool, fullScreen: Bool, personal: PersonalLibrary = .init(),
+                        searches: [String] = [], filter: SearchFilter = .all,
+                        backward: Int = 10, forward: Int = 10) -> [Self] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var actions: [Self] = []
         if player {
@@ -38,17 +51,37 @@ struct QuickAction: Identifiable {
                 Self(.languages, "Audio & Subtitles", "captions.bubble", "⇧⌘A"),
                 Self(.subtitles, "Toggle Subtitles", "captions.bubble.fill", "⇧⌘S"),
                 Self(.info, "Playback Information", "info.circle", "⌘I"),
-                Self(.transport(.backward), "Back 10 Seconds", "gobackward.10", "←"),
-                Self(.transport(.forward), "Forward 10 Seconds", "goforward.10", "→"),
+                Self(.replay, "Smart Replay", "gobackward.15", "⇧⌘R", keywords: "What did they say?"),
+                Self(.transport(.backward), "Back \(backward) Seconds", "gobackward"),
+                Self(.transport(.forward), "Forward \(forward) Seconds", "goforward"),
                 Self(.transport(.mute), "Mute or Unmute", "speaker.slash", "M")
             ]
             if !fullScreen {
                 actions.append(Self(.mini, mini ? "Exit Mini Player" : "Enter Mini Player", "pip", "⇧⌘M"))
             }
         }
-        let recent = titles.map { Self(.title($0.id), $0.name, "play.circle", detail: $0.remaining) }
+        let progress = Dictionary(titles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var tags: [String: [String]] = [:]
+        for item in personal.queue { tags[item.id, default: []].append("Up Next") }
+        for item in personal.favourites { tags[item.id, default: []].append("Favourites") }
+        for group in personal.collections {
+            for item in group.items { tags[item.id, default: []].append(group.name) }
+        }
+        var seen = Set<String>()
+        let saved = titles.map(SavedTitle.init) + personal.favourites + personal.queue + personal.collections.flatMap(\.items)
+        let recent = saved.compactMap { item -> Self? in
+            guard seen.insert(item.id).inserted else { return nil }
+            let title = progress[item.id]
+            let labels = tags[item.id] ?? []
+            return Self(.title(item.id), item.name, "play.circle",
+                        detail: title?.remaining ?? labels.first ?? "", item: item,
+                        progress: title.map { $0.point.position / $0.point.duration },
+                        keywords: labels.joined(separator: " "))
+        }
         if !player, let first = recent.first { actions.append(first) }
-        actions += LibrarySection.allCases.map { Self(.library($0), $0.rawValue, $0.icon) }
+        actions += searches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }.prefix(5).map { Self(.suggestion($0), $0, "clock", detail: "Recent search") }
+        actions += ([LibrarySection.home] + LibrarySection.allCases).map { Self(.library($0), $0.rawValue, $0.icon) }
+        actions += personal.collections.map { Self(.library(.collection($0.id)), $0.name, "folder", detail: "Collection") }
         actions += Catalogue.allCases.enumerated().map { index, page in
             Self(.catalogue(page), page.name, page.symbol, "⌘\(index + 1)")
         }
@@ -59,12 +92,25 @@ struct QuickAction: Identifiable {
         ]
         actions += recent.dropFirst(player ? 0 : 1)
         actions += bookmarks.map {
-            Self(.scene($0.id), $0.name, "bookmark.fill", detail: "\($0.item.name) · \($0.item.point.timestamp)")
+            Self(.scene($0.id), $0.name, "bookmark.fill", detail: "\($0.item.name) · \($0.item.point.timestamp)",
+                 item: SavedTitle($0.item), progress: $0.item.point.position / $0.item.point.duration,
+                 keywords: [$0.folder, $0.notes].compactMap { $0 }.joined(separator: " "))
+        }
+        actions = actions.filter { row in
+            switch filter {
+            case .all: return true
+            case .films, .episodes:
+                guard case .title = row.id, let item = row.item else { return false }
+                return item.isEpisode == (filter == .episodes)
+            case .bookmarks:
+                if case .scene = row.id { return true }
+                return false
+            }
         }
         guard let url = Catalogue.search(term) else { return actions }
         let words = term.split(whereSeparator: \.isWhitespace)
         var matches = actions.filter { row in
-            let label = row.name + " " + row.detail
+            let label = row.name + " " + row.detail + " " + row.keywords
             return words.allSatisfy { label.localizedStandardContains(String($0)) }
         }
         // Keep a direct Netflix search within reach even if many local rows match.
@@ -88,6 +134,9 @@ struct CommandPalette: View {
     let session: PlaybackSession
     @Environment(\.openSettings) private var openSettings
     @State private var query = ""
+    @State private var filter = SearchFilter.all
+    @AppStorage("skipBackward") private var backward = 10
+    @AppStorage("skipForward") private var forward = 10
     @State private var selection: QuickAction.Target?
 
     private var player: Bool { browser.canShowInfo && !browser.loading }
@@ -95,7 +144,9 @@ struct CommandPalette: View {
     var body: some View {
         let rows = QuickAction.results(query: query, titles: history.titles, bookmarks: history.bookmarks,
                                        player: player, recognized: history.recognized,
-                                       mini: controls.miniPlayer, fullScreen: controls.fullScreen)
+                                       mini: controls.miniPlayer, fullScreen: controls.fullScreen,
+                                       personal: history.personal, searches: history.privateViewing ? [] : history.searches,
+                                       filter: filter, backward: SkipInterval.valid(backward), forward: SkipInterval.valid(forward))
         let selected = QuickAction.selection(in: rows, current: selection)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -112,9 +163,15 @@ struct CommandPalette: View {
                 Button("Cancel") { browser.sheet = nil }.keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
+            Picker("Search category", selection: $filter) {
+                ForEach(SearchFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 18).padding(.bottom, 12)
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
+                    if rows.isEmpty {
+                        ContentUnavailableView("No saved matches", systemImage: "magnifyingglass")
+                    }
                     LazyVStack(spacing: 2) {
                         ForEach(rows) { row in
                             result(row, selected: selected?.id == row.id)
@@ -128,7 +185,7 @@ struct CommandPalette: View {
             }
             Divider()
             HStack(spacing: 16) {
-                Text("Quick Actions").fontWeight(.medium)
+                Text("Universal Search").fontWeight(.medium)
                 Spacer()
                 Text("↑↓  Select")
                 Text("↩  Open")
@@ -137,15 +194,22 @@ struct CommandPalette: View {
             .font(.callout).foregroundStyle(.secondary)
             .padding(.horizontal, 18).padding(.vertical, 10)
         }
-        .frame(width: 560, height: 396)
+        .frame(width: 600, height: 432)
         .onChange(of: query) { selection = nil }
+        .onChange(of: filter) { selection = nil }
+        .onChange(of: history.profileKey) { browser.sheet = nil }
         .onExitCommand { browser.sheet = nil }
     }
 
     private func result(_ row: QuickAction, selected: Bool) -> some View {
         Button { run(row.id) } label: {
             HStack(spacing: 10) {
-                Image(systemName: row.symbol).frame(width: 22).accessibilityHidden(true)
+                if let item = row.item {
+                    TitleArt(url: item.artwork, symbol: row.symbol).frame(width: 64, height: 36)
+                        .overlay(alignment: .bottom) {
+                            if let value = row.progress { ProgressView(value: value).controlSize(.mini) }
+                        }.clipShape(RoundedRectangle(cornerRadius: 5)).padding(.vertical, 4)
+                } else { Image(systemName: row.symbol).frame(width: 22).accessibilityHidden(true) }
                 Text(row.name).lineLimit(1).layoutPriority(1)
                 if !row.detail.isEmpty {
                     Text(row.detail).lineLimit(1).font(.callout).opacity(selected ? 0.9 : 0.75)
@@ -163,12 +227,20 @@ struct CommandPalette: View {
         }
         .buttonStyle(.plain)
         .disabled(!row.enabled)
+        .contextMenu {
+            if let item = row.item { LibraryActions(history: history, item: item) }
+            if case .suggestion(let text) = row.id {
+                Button("Remove Recent Search") { history.forgetSearch(text) }
+                Button("Clear This Profile’s Recent Searches", role: .destructive) { history.clearProfileSearches() }
+            }
+        }
         .help(row.detail.isEmpty ? row.name : "\(row.name) · \(row.detail)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func run(_ target: QuickAction.Target) {
         guard browser.sheet == .palette else { return }
+        if case .suggestion(let text) = target { query = text; selection = nil; return }
         if case .sheet(let sheet) = target {
             if sheet == .bookmark && (!history.recognized || !player) { return }
             if sheet == .episodes && !player { return }
@@ -180,11 +252,17 @@ struct CommandPalette: View {
         switch target {
         case .library(let section): browser.showLibrary(section)
         case .title(let id):
-            if let item = history.titles.first(where: { $0.id == id }) { browser.resume(item) }
+            let library = history.personal
+            let all = history.titles.map(SavedTitle.init) + library.queue + library.favourites + library.collections.flatMap(\.items)
+            if let item = all.first(where: { $0.id == id }) { history.play(item, in: browser) }
         case .scene(let id):
             if let scene = history.bookmarks.first(where: { $0.id == id }) { browser.open(scene: scene) }
         case .catalogue(let page): browser.open(page)
-        case .search(let url): browser.load(url)
+        case .search(let url):
+            history.recordSearch(query)
+            browser.load(url)
+        case .replay: session.startReplay(browser: browser, history: history)
+        case .suggestion: break
         case .settings: openSettings()
         case .transport(let command): browser.transport(command)
         case .info: controls.showingInfo.toggle()
@@ -212,8 +290,8 @@ private struct PaletteField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.font = .systemFont(ofSize: 17)
-        field.placeholderString = "Search Netflix, titles, bookmarks and actions"
-        field.setAccessibilityLabel("Quick Actions")
+        field.placeholderString = "Search titles, notes, collections and commands"
+        field.setAccessibilityLabel("Universal Search")
         field.setAccessibilityHelp("Type to filter. Use the up and down arrows to select a result and Return to open it.")
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator

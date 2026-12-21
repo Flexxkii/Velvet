@@ -54,15 +54,23 @@ struct QueueNotice: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+            if let art = offer.item.artwork {
+                TitleArt(url: art).frame(width: 84, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+            }
+            VStack(alignment: .leading, spacing: 5) {
                 Text(offer.countdown.map { "Up Next in \($0)s" } ?? "Up Next")
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 Text(offer.item.name).font(.headline).lineLimit(2)
+                if let seconds = offer.countdown {
+                    ProgressView(value: Double(seconds), total: 5).controlSize(.small)
+                        .accessibilityLabel("Time until playback")
+                }
             }
             Button("Play Now", action: play).buttonStyle(.borderedProminent)
             Button("Cancel", action: cancel)
         }
-        .padding(14).frame(maxWidth: 475)
+        .padding(14).frame(maxWidth: 540)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)).padding(16)
     }
 }

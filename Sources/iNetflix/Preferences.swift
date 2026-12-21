@@ -18,6 +18,10 @@ struct Preferences: View {
     @ObservedObject var history: WatchHistory
     let browser: Browser
     @AppStorage("appearance") private var appearance = Appearance.dark
+    @AppStorage("launchDashboard") private var launchDashboard = false
+    @AppStorage("menuBarVisibility") private var menuVisibility = MenuBarVisibility.off
+    @AppStorage("rememberSearches") private var rememberSearches = true
+    @AppStorage("privateOnLock") private var privateOnLock = false
     @AppStorage("resumeAtLaunch") private var resumeAtLaunch = false
     @AppStorage("rememberTitles") private var rememberTitles = true
     @AppStorage("autoHideSidebar") private var autoHideSidebar = true
@@ -66,13 +70,20 @@ struct Preferences: View {
                 .labelsHidden().pickerStyle(.segmented)
             }
             Section {
+                Picker("Open on launch", selection: $launchDashboard) {
+                    Text("Browse Netflix").tag(false)
+                    Text("Home").tag(true)
+                }
                 Toggle("Resume the last title on launch", isOn: $resumeAtLaunch)
-                    .disabled(!rememberTitles)
+                    .disabled(!rememberTitles || launchDashboard)
                 Toggle("Pause when minimized", isOn: $pauseWhenMinimized)
             } header: { Text("Window") } footer: {
-                Text("Resume uses Continue Watching once Netflix shows the matching profile.")
+                Text("Home opens after Netflix confirms the active profile. Browse Netflix can also resume your last title.")
             }
             Section {
+                Picker("Menu bar controller", selection: $menuVisibility) {
+                    ForEach(MenuBarVisibility.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
                 Toggle("Show in Now Playing", isOn: $nowPlaying)
             } footer: {
                 Text("Share the current title and playback progress with macOS for media keys and Control Center.")
@@ -91,6 +102,7 @@ struct Preferences: View {
             } header: { Text("Recovery") } footer: {
                 Text("Retry stalled video after a countdown and resume interrupted playback after waking or reconnecting.")
             }
+            SkipIntervalPreferences()
             Section("While watching") {
                 Toggle("Pause when the Mac locks", isOn: $pauseWhenLocked)
                 Toggle("Pause when headphones disconnect", isOn: $pauseHeadphones)
@@ -182,6 +194,15 @@ struct Preferences: View {
                     } message: { Text("Your Netflix account history will stay unchanged.") }
             } header: { Text("Continue Watching") } footer: {
                 Text("Keep up to 20 titles per recognized profile on this Mac. Turning this off clears automatic history. Saved bookmarks stay in your library. Switching profiles hides the previous library. Signing out clears all local viewer data and backups for every profile.")
+            }
+            Section {
+                Toggle("Private Viewing", isOn: Binding(get: { history.privateViewing }, set: history.setPrivate))
+                Toggle("Turn on Private Viewing when the Mac locks", isOn: $privateOnLock)
+                Toggle("Remember recent searches", isOn: $rememberSearches)
+                    .onChange(of: rememberSearches) { if !rememberSearches { history.clearSearches() } }
+                Button("Clear Recent Searches for All Profiles") { history.clearSearches() }
+            } header: { Text("Privacy") } footer: {
+                Text("Private Viewing pauses automatic local history, searches, queue advancement and iNetflix’s Now Playing updates. Personal library views are hidden when inactive. Netflix may still record activity. Manual saves remain on this Mac.")
             }
             LibraryDataControls(browser: browser, history: history)
             QualityMonitorSettings()

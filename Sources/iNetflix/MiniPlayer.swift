@@ -167,6 +167,8 @@ struct MiniPlayerOverlay: View {
 
     @AppStorage("miniPlayerSize") private var size = MiniPlayerSize.medium
     @AppStorage("miniPlayerCorner") private var corner = MiniPlayerCorner.bottomRight
+    @AppStorage("skipBackward") private var backward = 10
+    @AppStorage("skipForward") private var forward = 10
     @AppStorage("miniPlayerOpacity") private var opacity = 0.9
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -230,12 +232,12 @@ struct MiniPlayerOverlay: View {
                 .frame(width: 26)
             Spacer(minLength: 0)
             Group {
-                actionButton("Back 10 seconds", symbol: "gobackward.10") { transport(.backward) }
+                actionButton("Back \(SkipInterval.valid(backward)) seconds", symbol: SkipInterval.icon(backward, forward: false)) { transport(.backward) }
                 actionButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill") {
                     transport(.toggle)
                 }
                 .font(.title2)
-                actionButton("Forward 10 seconds", symbol: "goforward.10") { transport(.forward) }
+                actionButton("Forward \(SkipInterval.valid(forward)) seconds", symbol: SkipInterval.icon(forward, forward: true)) { transport(.forward) }
             }
             .disabled(reading.state == nil || reading.state == "Ended")
             Spacer(minLength: 0)

@@ -20,6 +20,7 @@ final class WindowControls: NSObject, ObservableObject {
     private var miniLayout = MiniPlayerLayout()
     private var miniStyle: MiniPlayerStyle?
     private var pendingSnap: Task<Void, Never>?
+    private var displayRecovery: Task<Void, Never>?
     private var frameKey: String { miniPlayer ? "miniPlayerFrame" : "playerFrame" }
     var minimum: CGSize { miniPlayer ? MiniPlayerLayout.minimum : CGSize(width: 760, height: 450) }
     private var miniSize: MiniPlayerSize {
@@ -38,11 +39,19 @@ final class WindowControls: NSObject, ObservableObject {
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
         pendingSnap?.cancel()
+        displayRecovery?.cancel()
         miniStyle = nil
         cinemaMode = false
         restoreCinemaSidebar()
         let center = NotificationCenter.default
         center.removeObserver(self)
+        center.addObserver(self, selector: #selector(displaysChanged(_:)),
+                           name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.removeObserver(self)
+        for event in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            workspace.addObserver(self, selector: #selector(displaysChanged(_:)), name: event, object: nil)
+        }
         self.window = window
         minimized = window.isMiniaturized
         fullScreen = window.styleMask.contains(.fullScreen)
@@ -71,10 +80,33 @@ final class WindowControls: NSObject, ObservableObject {
             snapAfterDrag(window)
         case NSWindow.willCloseNotification:
             pendingSnap?.cancel()
+            displayRecovery?.cancel()
             saveFrame()
         default:
             if !window.inLiveResize { saveFrame() }
         }
+    }
+
+    // Let AppKit migrate a full-screen space first. If that leaves the
+    // player stranded, exit the owned space and restore a fitted window.
+    @objc private func displaysChanged(_ notification: Notification) {
+        guard cinemaMode else { return }
+        displayRecovery?.cancel()
+        displayRecovery = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+            guard let self, self.cinemaMode, let window = self.window, !window.isMiniaturized else { return }
+            guard !NSScreen.screens.isEmpty else { return }
+            if !window.styleMask.contains(.fullScreen) {
+                self.finishCinema()
+            } else if Self.needsDisplayFallback(window.frame, displays: NSScreen.screens.map(\.frame)) {
+                window.toggleFullScreen(nil)
+            }
+        }
+    }
+
+    static func needsDisplayFallback(_ frame: NSRect, displays: [NSRect]) -> Bool {
+        let midpoint = NSPoint(x: frame.midX, y: frame.midY)
+        return !displays.isEmpty && !displays.contains { $0.contains(midpoint) }
     }
 
     func saveFrame() {
@@ -113,6 +145,7 @@ final class WindowControls: NSObject, ObservableObject {
 
     func finishCinema() {
         guard cinemaMode, window?.styleMask.contains(.fullScreen) == false else { return }
+        displayRecovery?.cancel()
         fullScreen = false
         cinemaMode = false
         restoreCinemaSidebar()
@@ -128,12 +161,14 @@ final class WindowControls: NSObject, ObservableObject {
     // Resize the same window and web view. The split view needs one layout
     // cycle to release its full-size minimum before shrinking the player.
     func applyFrame() {
-        guard let window, !fullScreen, let screen = window.screen ?? NSScreen.main else { return }
+        guard let window, !fullScreen else { return }
+        let screens = NSScreen.screens
+        guard let screen = screens.first(where: { $0 == window.screen }) ?? screens.first else { return }
         changingSize = true
         defer { changingSize = false }
         let saved = defaults.string(forKey: frameKey).map(NSRectFromString)
         let target = saved ?? window.frame
-        let display = NSScreen.screens.first { $0.visibleFrame.contains(NSPoint(x: target.midX, y: target.midY)) } ?? screen
+        let display = screens.first { $0.visibleFrame.contains(NSPoint(x: target.midX, y: target.midY)) } ?? screen
         let fitted: NSRect
         if miniPlayer {
             if miniStyle == nil { miniStyle = MiniPlayerStyle(window) }

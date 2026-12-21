@@ -9,6 +9,7 @@ final class SystemEvents: ObservableObject {
         case locked, headphonesDisconnected, willSleep, didWake, offline, online
     }
 
+    var onPrivacyLock: (() -> Void)?
     private let defaults: UserDefaults
     private let workspace: NotificationCenter
     private var handle: (@MainActor (Event) -> Void)?
@@ -88,6 +89,7 @@ final class SystemEvents: ObservableObject {
         if let screen { screenLocked = screen }
         if let session { sessionInactive = session }
         updateDisplay()
+        if isLocked, !wasLocked, defaults.bool(forKey: "privateOnLock") { onPrivacyLock?() }
         if isLocked, !wasLocked, defaults.object(forKey: "pauseWhenLocked") as? Bool ?? true {
             handle?(.locked)
         }

@@ -5,6 +5,43 @@ import WebKit
 /// Navigation, an empty catalogue and a WebKit evaluation that never returns
 /// have no usable playback samples. PlaybackSession owns video stalls instead.
 struct LoadMonitor {
+    enum Route {
+        case startup, authentication, catalogue, player
+
+        init?(url: URL?, document: Int) {
+            guard let url else {
+                guard document == 0 else { return nil }
+                self = .startup
+                return
+            }
+            if LoadMonitor.supported(url) {
+                self = NetflixURL.isPlayer(url) ? .player : .catalogue
+            } else {
+                guard NetflixURL.allows(url), url.host == "www.netflix.com",
+                      url.pathComponents.contains(where: {
+                          ["login", "signin", "loginhelp", "signup", "loginwithcode"].contains($0.lowercased())
+                      }) else { return nil }
+                self = .authentication
+            }
+        }
+
+        // A missing reply could be a system prompt or an authentication
+        // challenge. Only a fresh, affirmative blank-page result can opt in.
+        func permitsAutomaticRetry(document: Int, loading: Bool, confirmedBlank: Bool) -> Bool {
+            self == .catalogue && document > 0 && !loading && confirmedBlank
+        }
+
+        func guidance(loading: Bool) -> String {
+            let reason = switch self {
+            case .startup: "Netflix hasn’t opened yet."
+            case .authentication: "Sign-in is taking longer than usual."
+            case .player: "The player isn’t responding."
+            case .catalogue: loading ? "Netflix stopped loading." : "Netflix hasn’t shown the catalogue."
+            }
+            return reason + " Check for a macOS Keychain prompt before retrying."
+        }
+    }
+
     enum Sample {
         case loading(Double)
         case catalogue
@@ -71,8 +108,10 @@ struct LoadMonitor {
             return true;
         }
         const shown = selector => [...document.querySelectorAll(selector)].some(visible);
-        if (shown('input,textarea,select,[contenteditable=true],[role=dialog],[role=alertdialog],[role=alert],.profiles-gate-container,[data-uia=profile-gate-container]'))
+        if (shown('input,textarea,select,[contenteditable=true],[role=dialog],[role=alertdialog],[role=alert],.profiles-gate-container,[data-uia=profile-gate-container],[data-uia=profiles-gate],form,[data-uia*=login],[data-uia*=signin]'))
             return 'blocked';
+        if (typeof authentication !== 'undefined' && authentication)
+            return shown('button,[role=button],iframe,main h1') ? 'ready' : 'blank';
         if (shown('main h1,main h2,[data-uia=title-card],.title-card,.billboard,.lolomoRow img,[data-uia=profile-link],a[href*="/watch/"],video'))
             return 'ready';
         for (const node of document.querySelectorAll('main,[role=main],.mainView,.gallery,.search,h1,h2,p')) {
@@ -89,11 +128,19 @@ struct LoadMonitor {
 private final class CatalogueProbe {
     private var pending = false
     private(set) var result: String?
+    private var requested: ContinuousClock.Instant?
 
-    func check(_ view: WKWebView, path: String) {
+    func confirmedBlank(at now: ContinuousClock.Instant) -> Bool {
+        guard !pending, result == "blank", let requested else { return false }
+        return now - requested < .seconds(2)
+    }
+
+    func check(_ view: WKWebView, path: String, authentication: Bool) {
         guard !pending else { return }
         pending = true
-        view.callAsyncJavaScript(LoadMonitor.catalogue, arguments: ["expectedPath": path],
+        requested = .now
+        result = nil
+        view.callAsyncJavaScript(LoadMonitor.catalogue, arguments: ["expectedPath": path, "authentication": authentication],
                                  in: nil, in: .defaultClient) { [weak self] value in
             guard let self else { return }
             pending = false
@@ -173,7 +220,7 @@ struct LoadingOverlay: View {
     }
 
     private var loadingTitle: SavedTitle? {
-        guard let path = browser.requestedPath, history.recognized else { return nil }
+        guard !history.privateViewing, let path = browser.requestedPath, history.recognized else { return nil }
         let recent = history.titles.first { $0.id == path } ?? history.bookmarks.first { $0.item.id == path }?.item
         if let recent, recent.artwork != nil { return SavedTitle(recent) }
         let library = history.personal
@@ -224,16 +271,22 @@ struct LoadingOverlay: View {
         guard !Task.isCancelled, target == watch else { return }
         cover = false
         message = nil
-        guard let url = target.page.url, LoadMonitor.supported(url) else {
+        let url = target.page.url
+        guard let route = LoadMonitor.Route(url: url, document: target.page.document) else {
             monitor.begin(path: nil)
             return
         }
         guard !target.suspended else { return }
-        let player = NetflixURL.isPlayer(url)
+        let player = route == .player
         let probe = CatalogueProbe()
+        func checkPage() {
+            if !player, let url {
+                probe.check(browser.webView, path: url.path, authentication: route == .authentication)
+            }
+        }
         let started = ContinuousClock.now
-        monitor.begin(path: url.path, now: started)
-        if !player { probe.check(browser.webView, path: url.path) }
+        monitor.begin(path: url?.path ?? "startup", now: started)
+        checkPage()
         // Avoid flashing a loading surface for fast history transitions.
         do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
         while !Task.isCancelled, target == watch {
@@ -251,31 +304,25 @@ struct LoadingOverlay: View {
                 return
             }
             let sample: LoadMonitor.Sample
-            let reason: String
             if browser.loading && !(player && session.reading.playingVideo) {
                 sample = .loading(browser.progress)
-                reason = "Netflix stopped loading"
             } else if player {
                 sample = .player(session.lastPlayerResponse)
-                reason = "The player isn’t responding"
             } else {
                 sample = .catalogue
-                reason = "Netflix hasn’t shown the catalogue"
             }
-            let waiting = browser.loading || (player ? session.reading.state == nil : probe.result == "blank")
-            cover = waiting && now - started < .seconds(7)
-            let limit = self.limit
-            let blank = probe.result == "blank" || (browser.document == 0 && browser.loading && probe.result == nil)
+            let waiting = route == .startup || browser.loading || (player ? session.reading.state == nil : probe.result == "blank")
+            cover = route != .authentication && waiting && now - started < .seconds(7)
             let canRetry = controls.window?.isKeyWindow == true && browser.webView.url == url &&
-                (player ? session.budget.path == url.path && session.budget.attempts < limit : blank)
+                route.permitsAutomaticRetry(document: browser.document, loading: browser.loading,
+                                             confirmedBlank: probe.confirmedBlank(at: now))
             switch monitor.observe(sample, limit: canRetry ? limit : 0, now: now) {
             case .none: message = nil
-            case .offer: message = reason
-            case .countdown(let seconds): message = "\(reason). Retrying in \(seconds)s"
-            case .reload:
-                if !player || session.budget.charge(limit: limit) { retry(target.page) }
+            case .offer: message = route.guidance(loading: browser.loading)
+            case .countdown(let seconds): message = "Netflix hasn’t shown the catalogue. Retrying in \(seconds)s"
+            case .reload: retry(target.page)
             }
-            if !player { probe.check(browser.webView, path: url.path) }
+            checkPage()
             let interval: Duration = player && !waiting && message == nil ? .seconds(4) : .seconds(1)
             do { try await Task.sleep(for: interval) } catch { return }
         }

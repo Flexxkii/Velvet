@@ -64,6 +64,10 @@ final class WatchHistory: ObservableObject {
     @Published private(set) var titles: [RecentTitle] = []
     @Published private(set) var bookmarks: [SceneBookmark] = []
     @Published private(set) var personal = PersonalLibrary()
+    @Published private(set) var privateViewing = false
+    @Published private(set) var searches: [String] = []
+    @Published private(set) var removedFromQueue: SavedTitle?
+    private var removedIndex = 0
     @Published private(set) var hasBackup = false
     @Published private(set) var libraryRevision = 0
     @Published private(set) var profileKey: String?
@@ -74,6 +78,7 @@ final class WatchHistory: ObservableObject {
     private var verifiedName: String?
     private var launchPending = true
     private let defaults: UserDefaults
+    private static let searchKey = "recentSearches.v1"
     private static let key = "recentTitles.v2"
     private static let bookmarkKey = "sceneBookmarks.v1"
     private static let personalKey = "personalLibrary.v1"
@@ -109,6 +114,8 @@ final class WatchHistory: ObservableObject {
         guard key != profileKey else { return }
         save()
         profileKey = key
+        searches = []
+        removedFromQueue = nil
         lastSave = nil
         ignorePath = nil
         titles = []
@@ -116,6 +123,8 @@ final class WatchHistory: ObservableObject {
         personal = PersonalLibrary()
         hasBackup = false
         guard let key else { return }
+        let previous: [String: [String]] = read(Self.searchKey)
+        searches = previous[key] ?? []
         let libraries: [String: [PersonalLibrary]] = read(Self.personalKey)
         personal = libraries[key]?.first ?? PersonalLibrary()
         let backups: [String: [LibraryArchive]] = read(Self.backupKey)
@@ -125,6 +134,37 @@ final class WatchHistory: ObservableObject {
         lastSave = titles.first
         let scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
         bookmarks = scenes[key]?.filter { $0.item.point.valid } ?? []
+    }
+
+    func setPrivate(_ enabled: Bool) {
+        guard privateViewing != enabled else { return }
+        if enabled { save() }
+        privateViewing = enabled
+        removedFromQueue = nil
+    }
+
+    func recordSearch(_ raw: String) {
+        let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard recognized, !privateViewing, !term.isEmpty, term.count <= 200,
+              defaults.object(forKey: "rememberSearches") as? Bool ?? true else { return }
+        updateSearches([term] + searches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }.prefix(9))
+    }
+
+    func forgetSearch(_ term: String) { updateSearches(searches.filter { $0 != term }) }
+
+    private func updateSearches(_ list: [String]) {
+        guard let profileKey else { return }
+        searches = list
+        var records: [String: [String]] = read(Self.searchKey)
+        records[profileKey] = list
+        write(records, key: Self.searchKey)
+    }
+
+    func clearProfileSearches() { updateSearches([]) }
+
+    func clearSearches() {
+        searches = []
+        defaults.removeObject(forKey: Self.searchKey)
     }
 
     func clear(whileWatching path: String? = nil) {
@@ -147,6 +187,8 @@ final class WatchHistory: ObservableObject {
     func eraseViewerData(whileWatching path: String? = nil) {
         libraryRevision += 1
         clear(whileWatching: path)
+        clearSearches()
+        removedFromQueue = nil
         bookmarks = []
         personal = PersonalLibrary()
         defaults.removeObject(forKey: Self.bookmarkKey)
@@ -216,6 +258,7 @@ final class WatchHistory: ObservableObject {
         guard try JSONEncoder().encode(merged).count <= LibraryArchive.maxBytes else { throw LibraryError.tooLarge }
         snapshot()
         libraryRevision += 1
+        removedFromQueue = nil
         titles = merged.titles
         bookmarks = merged.bookmarks
         personal = merged.personal
@@ -243,7 +286,24 @@ final class WatchHistory: ObservableObject {
     }
 
     func toggle(_ item: SavedTitle, in section: LibrarySection) {
+        if section == .queue, let index = personal.queue.firstIndex(where: { $0.id == item.id }) {
+            removedIndex = index
+            removedFromQueue = personal.queue[index]
+        } else if section == .queue && removedFromQueue?.id == item.id { removedFromQueue = nil }
         edit { $0.toggle(item, in: section) }
+    }
+
+    func enqueue(_ item: SavedTitle, at placement: PersonalLibrary.Placement) {
+        if removedFromQueue?.id == item.id { removedFromQueue = nil }
+        edit { $0.enqueue(item, at: placement) }
+    }
+
+    func undoRemoval() {
+        guard let item = removedFromQueue else { return }
+        removedFromQueue = nil
+        guard !personal.queue.contains(where: { $0.id == item.id }) else { return }
+        let index = min(removedIndex, personal.queue.count)
+        edit { $0.queue.insert(item, at: index) }
     }
 
     func moveQueue(from offsets: IndexSet, to target: Int) {
@@ -252,17 +312,18 @@ final class WatchHistory: ObservableObject {
     }
 
     func beginPlayback(_ path: String) {
+        guard !privateViewing else { return }
         edit { $0.queue.removeAll { $0.id == path } }
     }
 
     func complete(_ path: String) {
-        guard let index = titles.firstIndex(where: { $0.id == path }), titles[index].completed != true else { return }
+        guard !privateViewing, let index = titles.firstIndex(where: { $0.id == path }), titles[index].completed != true else { return }
         titles[index].completed = true
         save(force: true)
     }
 
     func record(path: String, title: String?, sample: Reading, artwork: String? = nil) {
-        guard recognized, ignorePath != path else { return }
+        guard recognized, !privateViewing, ignorePath != path else { return }
         let previous = titles.first { $0.id == path }
         if sample.state == "Ended" { complete(path); return }
         guard sample.playingVideo || (sample.state == "Paused" && titles.first?.id == path),
@@ -295,7 +356,6 @@ final class WatchHistory: ObservableObject {
     func identify(_ page: Page, in browser: Browser, mayResume: @MainActor () -> Bool) async {
         if !page.enabled {
             if defaults.object(forKey: Self.key) != nil { clear() }
-            launchPending = false
         }
         guard let url = page.url else { return }
         if NetflixURL.isPlayer(url) {
@@ -343,19 +403,22 @@ final class WatchHistory: ObservableObject {
             } else {
                 select(profile: nil)
             }
-            if launchPending, recognized || ContinuousClock.now >= deadline {
+            let dashboard = defaults.bool(forKey: "launchDashboard")
+            if launchPending, recognized || (!dashboard && ContinuousClock.now >= deadline) {
                 launchPending = false
-                if let recent, defaults.bool(forKey: "resumeAtLaunch"), mayResume() {
+                if recognized, mayResume(), dashboard {
+                    browser.showLibrary(.home)
+                } else if !privateViewing, let recent, defaults.bool(forKey: "resumeAtLaunch"), mayResume() {
                     browser.resume(recent)
                     return
                 }
             }
-            if let key = profileKey, titles.contains(where: { $0.artwork == nil }) {
+            if !privateViewing, let key = profileKey, titles.contains(where: { $0.artwork == nil }) {
                 let names = titles.filter { $0.artwork == nil }.map { $0.name.components(separatedBy: " · ")[0] }
                 let images = try? await browser.webView.callAsyncJavaScript(
                     Self.catalogueImages, arguments: ["names": names], in: nil, contentWorld: .defaultClient) as? [String: String]
                 guard !Task.isCancelled, browser.document == page.document, browser.url == url, key == profileKey else { return }
-                if let images { addArtwork(images) }
+                if !privateViewing, let images { addArtwork(images) }
             }
             // Profile pickers can change within the same catalogue URL.
             do { try await Task.sleep(for: recognized ? .seconds(4) : .seconds(1)) }

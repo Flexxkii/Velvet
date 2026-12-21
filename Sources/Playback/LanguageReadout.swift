@@ -9,11 +9,13 @@ package enum LanguageReadout {
             window.addEventListener('click', event => {
                 if (!event.isTrusted || !/^\/watch\/\d+$/.test(location.pathname)) return;
                 const target = event.target;
-                if (!target.closest?.('\#(control),[data-uia^="audio-item-"],[data-uia^="subtitle-item-"]') &&
-                    ![...document.querySelectorAll('h3')].some(h =>
-                        /^(audio|subtitles)$/i.test(h.innerText.trim()) && h.nextElementSibling?.contains(target))) return;
+                const track = target.closest?.('[data-uia^="audio-item-"],[data-uia^="subtitle-item-"]') ||
+                    [...document.querySelectorAll('h3')].some(h =>
+                        /^(audio|subtitles)$/i.test(h.innerText.trim()) && h.nextElementSibling?.contains(target));
+                if (!track && !target.closest?.('\#(control)')) return;
                 \#(PlayerReadout.player)
                 if (video) video.iNetflixManualLanguagePath = location.pathname;
+                if (video && track) delete video.iNetflixReplay;
             }, true);
         })();
         """#
@@ -24,6 +26,10 @@ package enum LanguageReadout {
         \#(PlayerReadout.player)
         if (!video || blocked || video.ended || location.pathname !== expectedPath) return false;
         if (action === 'restore' && video.iNetflixManualLanguagePath === expectedPath) return false;
+        const replaying = action === 'replayStart' || action === 'replayEnd';
+        const replay = video.iNetflixReplay;
+        if (replaying && (!replay || replay.token !== replayToken || replay.path !== expectedPath)) return false;
+        if (action === 'toggle' || (action === 'apply' && subtitles)) delete video.iNetflixReplay;
 
         const request = {};
         video.iNetflixLanguageRequest = request;
@@ -35,7 +41,7 @@ package enum LanguageReadout {
         const active = () => !listener.signal.aborted && video.iNetflixLanguageRequest === request &&
             location.pathname === expectedPath && video.isConnected && visible(video) &&
             !video.ended && !video.error && !video.seeking && (action !== 'restore' || !video.paused) &&
-            ![...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [data-uia="player-error"]')].some(visible);
+            (!replaying || video.iNetflixReplay === replay) && !playerObstructed();
         const shown = selector => [...document.querySelectorAll(selector)].filter(visible);
         // Netflix's open lists scroll independently. The selected language
         // can be outside the viewport while a window resize is settling.
@@ -130,7 +136,7 @@ package enum LanguageReadout {
         const alreadyOpen = open();
         let leaveOpen = false;
         try {
-            if (!active() || (action === 'restore' && alreadyOpen)) return false;
+            if (!active() || ((action === 'restore' || replaying) && alreadyOpen)) return false;
             if (!await reveal() || !active()) return false;
             if (action === 'menu') { leaveOpen = true; return true; }
             // Allow the two columns and their checkmarks to finish mounting.
@@ -139,6 +145,7 @@ package enum LanguageReadout {
                 await waitFor(() => selected('audio') && selected('subtitle'), 500);
                 if (!active() || !open()) return false;
             }
+            if (replaying && !await waitFor(() => selected('subtitle'), 500)) return false;
             const prefs = typeof preferences === 'object' ? preferences : {};
             let wantedAudio = '', wantedSubtitles = '';
             if (action === 'restore' || action === 'apply') {
@@ -151,10 +158,16 @@ package enum LanguageReadout {
             }
             if (!active() || !open()) return false;
             const items = available('subtitle');
-            if (action === 'toggle') {
+            if (action === 'toggle' || replaying) {
                 const off = items.find(row => /^(off|uit|aus|désactivé|desactivado|desativado|disattivati|kapalı)$/.test(name(row)));
                 const current = selected('subtitle');
-                if (!off || !current) { leaveOpen = true; return false; }
+                if (!off || !current) { leaveOpen = !replaying; return false; }
+                if (action === 'replayEnd') {
+                    if (current !== replay.temporary || label(off) !== replay.previous) return 'changed';
+                    const target = await select('subtitle', off);
+                    return active() && target === replay.previous && selected('subtitle') === target;
+                }
+                if (action === 'replayStart' && current !== label(off)) return 'on';
                 let item = off;
                 if (current === label(off)) {
                     const options = items.filter(row => row !== off);
@@ -166,6 +179,12 @@ package enum LanguageReadout {
                     video.iNetflixLastSubtitle = {path: expectedPath, name: current};
                 }
                 wantedSubtitles = await select('subtitle', item);
+                if (action === 'replayStart') {
+                    if (!active() || !wantedSubtitles || selected('subtitle') !== wantedSubtitles) return false;
+                    replay.previous = current;
+                    replay.temporary = wantedSubtitles;
+                    return 'temporary';
+                }
             } else if (action === 'restore' || action === 'apply') {
                 const item = action === 'apply' ? items.find(row => label(row) === subtitles) :
                     match(items, prefs.seriesSubtitles) || match(items, subtitles) || match(items, prefs.fallbackSubtitles);
