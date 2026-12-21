@@ -150,7 +150,13 @@ Change six playback and privacy shortcuts in **Settings → Interface**. The edi
 | ⌘I | Open or close Playback Information during a title |
 | ⌘, | Open Settings |
 
-Click the green window button to enter or exit macOS full screen. Netflix’s player also supports full-screen video. Exit the video’s full-screen view to access the window toolbar.
+The green window button puts the whole Velvet window in macOS full screen. Netflix’s own full-screen button moves just the player to a separate Space.
+
+While the player is fullscreen, press **⌘0** or switch back to the original Velvet window to browse Netflix. Previews stay silent. Choosing another title in the catalogue asks for confirmation before replacing the video.
+
+Press **⌘E** or click **Episodes** to see the current series when Netflix offers a list. If the list is read-only while the player is in another Space, choose **Show in Netflix** to make your selection in the player.
+
+Use **Return to Player** to go back to the video in its own Space. **Exit Full Screen** brings that same player back into the window. To switch profiles, exit full screen first.
 
 ## Checking stream quality
 

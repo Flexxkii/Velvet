@@ -12,6 +12,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     private(set) lazy var webView = makeWebView()
     weak var replay: SmartReplay?
     private var urlObserver: AnyCancellable?
+    private var fullscreenObserver: AnyCancellable?
     private var checkingReturnTo: URL?
     private var catalogueSwitch: Task<Void, Never>? {
         willSet {
@@ -45,7 +46,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var progress = 0.0
     @Published private(set) var document = 0
     @Published private(set) var seekRevision = 0
-    @Published private(set) var fullscreenState = WKWebView.FullscreenState.notInFullscreen
+    @Published private(set) var fullscreenState = WKWebView.FullscreenState.notInFullscreen {
+        didSet {
+            if fullscreenState == .inFullscreen && hasPlayer {
+                fullscreenCatalogue = FullScreenCatalogue()
+            } else if fullscreenState != .exitingFullscreen {
+                fullscreenCatalogue = nil
+            }
+            if fullscreenState == .notInFullscreen {
+                let handoff = fullscreenHandoff
+                fullscreenHandoff = nil
+                handoff?()
+            }
+        }
+    }
+    @Published private(set) var fullscreenCatalogue: FullScreenCatalogue? {
+        willSet { fullscreenCatalogue?.stop() }
+    }
+    private var fullscreenHandoff: (() -> Void)?
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var failure: String?
@@ -123,7 +141,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         }
     }
 
+    func resetFullscreenCatalogue() {
+        fullscreenHandoff = nil
+        if fullscreenCatalogue != nil { fullscreenCatalogue = hasPlayer ? FullScreenCatalogue() : nil }
+    }
+
     func resetBrowsing() {
+        resetFullscreenCatalogue()
         cancelPlayerOpening()
         catalogueReturn = nil
         catalogueSwitch = nil
@@ -224,6 +248,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         } else if let nextSheet {
             self.nextSheet = nil
             sheet = nextSheet
+        } else if let view = fullscreenCatalogue?.webView {
+            view.window?.makeFirstResponder(view)
         } else if library == nil {
             webView.window?.makeFirstResponder(webView)
         }
@@ -236,8 +262,41 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     var isPlayer: Bool { NetflixURL.isPlayer(url) }
-    // Element fullscreen moves the web view to a separate WebKit-owned window.
-    var canShowInfo: Bool { openingPlayer == nil && !accessLocked && library == nil && isPlayer && failure == nil && fullscreenState == .notInFullscreen }
+    private var hasPlayer: Bool { openingPlayer == nil && !accessLocked && library == nil && isPlayer && failure == nil }
+    var canShowInfo: Bool { hasPlayer && fullscreenState == .notInFullscreen }
+    var canShowEpisodes: Bool {
+        hasPlayer && !loading && (fullscreenState == .notInFullscreen || fullscreenState == .inFullscreen)
+    }
+
+    // Let WebKit finish returning the live player before navigating to a title
+    // explicitly confirmed in the other window. A normal exit never reloads it.
+    func exitPlayerFullscreen(playing destination: URL? = nil) {
+        guard !accessLocked, fullscreenState == .inFullscreen, sheet == nil else { return }
+        fullscreenHandoff = nil
+        if let destination, destination.path != url?.path {
+            guard canShowEpisodes, NetflixURL.isPlayer(destination) else { return }
+            let deadline = ContinuousClock.now + .seconds(5)
+            fullscreenHandoff = { [weak self, document, url] in
+                guard let self, .now < deadline, self.canShowInfo, !self.loading, self.sheet == nil,
+                      let window = self.webView.controls?.window, self.webView.window === window,
+                      self.document == document,
+                      self.url == url, self.webView.url == url else { return }
+                self.startPlayback(at: destination)
+            }
+        }
+        // Ask the page to exit normally. Closing all media presentations
+        // can report completion while the view is still in WebKit's window.
+        webView.callAsyncJavaScript("""
+            if (!document.fullscreenElement) return false;
+            await document.exitFullscreen();
+            return true;
+            """, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, self.fullscreenState == .inFullscreen,
+                  (try? result.get() as? Bool) != true else { return }
+            self.fullscreenHandoff = nil
+            self.webView.window?.makeKeyAndOrderFront(nil)
+        }
+    }
 
     var title: String {
         if isPlayer { return "Now Watching" }
@@ -265,7 +324,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             self?.url = value
         }
         webView.publisher(for: \.isLoading).removeDuplicates().assign(to: &$loading)
-        webView.publisher(for: \.fullscreenState).removeDuplicates().assign(to: &$fullscreenState)
+        fullscreenObserver = webView.publisher(for: \.fullscreenState).removeDuplicates().sink { [weak self] value in
+            self?.fullscreenState = value
+        }
         webView.publisher(for: \.estimatedProgress).removeDuplicates().assign(to: &$progress)
         webView.publisher(for: \.canGoBack).removeDuplicates().assign(to: &$canGoBack)
         webView.publisher(for: \.canGoForward).removeDuplicates().assign(to: &$canGoForward)
