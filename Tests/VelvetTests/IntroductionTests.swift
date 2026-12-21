@@ -8,6 +8,7 @@ struct IntroductionTests {
         #expect(WhatsNew.introduction(welcomed: false, seen: "") == .welcome)
         #expect(WhatsNew.introduction(welcomed: true, seen: "") == .whatsNew)
         #expect(WhatsNew.introduction(welcomed: true, seen: "1.0") == .whatsNew)
+        #expect(WhatsNew.introduction(welcomed: true, seen: "1.1") == .whatsNew)
         #expect(WhatsNew.introduction(welcomed: true, seen: WhatsNew.release) == nil)
     }
 
