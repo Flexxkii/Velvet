@@ -2,7 +2,7 @@ import Playback
 import SwiftUI
 
 enum AppSheet: String, Identifiable {
-    case link, shortcuts, palette, episodes, library, recent, bookmarks, bookmark
+    case link, shortcuts, palette, episodes, newCollection, addQueue, languages, bookmark
     var id: String { rawValue }
 }
 
@@ -21,7 +21,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             item.target = self
         }
-        if browser.isPlayer, browser.failure == nil {
+        if browser.isPlayer, browser.library == nil, browser.failure == nil {
             add("Play or Pause", "playpause", #selector(playPause))
             if browser.canShowInfo && !controls.fullScreen {
                 add(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player", "pip", #selector(mini))

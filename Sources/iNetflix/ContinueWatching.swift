@@ -53,6 +53,8 @@ struct SceneBookmark: Identifiable, Codable, Equatable {
     var id = UUID()
     let item: RecentTitle
     var name: String
+    var folder: String?
+    var notes: String?
 }
 
 /// Profile names come from Netflix’s visible catalogue. Store only a local
@@ -61,6 +63,9 @@ struct SceneBookmark: Identifiable, Codable, Equatable {
 final class WatchHistory: ObservableObject {
     @Published private(set) var titles: [RecentTitle] = []
     @Published private(set) var bookmarks: [SceneBookmark] = []
+    @Published private(set) var personal = PersonalLibrary()
+    @Published private(set) var hasBackup = false
+    @Published private(set) var libraryRevision = 0
     @Published private(set) var profileKey: String?
     var recognized: Bool { profileKey != nil }
     var unfinished: [RecentTitle] { titles.filter { $0.completed != true } }
@@ -71,6 +76,8 @@ final class WatchHistory: ObservableObject {
     private let defaults: UserDefaults
     private static let key = "recentTitles.v2"
     private static let bookmarkKey = "sceneBookmarks.v1"
+    private static let personalKey = "personalLibrary.v1"
+    private static let backupKey = "libraryBackups.v1"
     private var lastSave: RecentTitle?
     private var ignorePath: String?
 
@@ -106,7 +113,13 @@ final class WatchHistory: ObservableObject {
         ignorePath = nil
         titles = []
         bookmarks = []
+        personal = PersonalLibrary()
+        hasBackup = false
         guard let key else { return }
+        let libraries: [String: [PersonalLibrary]] = read(Self.personalKey)
+        personal = libraries[key]?.first ?? PersonalLibrary()
+        let backups: [String: [LibraryArchive]] = read(Self.backupKey)
+        hasBackup = backups[key]?.first != nil
         let records: [String: [RecentTitle]] = read(Self.key)
         titles = Array((records[key] ?? []).filter { $0.point.valid }.prefix(20))
         lastSave = titles.first
@@ -115,6 +128,7 @@ final class WatchHistory: ObservableObject {
     }
 
     func clear(whileWatching path: String? = nil) {
+        clearBackups()
         defaults.removeObject(forKey: Self.key)
         titles = []
         ignorePath = path
@@ -127,8 +141,16 @@ final class WatchHistory: ObservableObject {
     func signedOut() {
         select(profile: nil)
         verifiedName = nil
-        clear()
+        eraseViewerData()
+    }
+
+    func eraseViewerData(whileWatching path: String? = nil) {
+        libraryRevision += 1
+        clear(whileWatching: path)
+        bookmarks = []
+        personal = PersonalLibrary()
         defaults.removeObject(forKey: Self.bookmarkKey)
+        defaults.removeObject(forKey: Self.personalKey)
         let prefixes = [LanguageChoice.audioKey(""), LanguageChoice.subtitleKey("")]
         for key in defaults.dictionaryRepresentation().keys where prefixes.contains(where: key.hasPrefix) {
             defaults.removeObject(forKey: key)
@@ -138,12 +160,14 @@ final class WatchHistory: ObservableObject {
     func remove(_ item: RecentTitle, watching: String?) {
         guard titles.contains(where: { $0.id == item.id }) else { return }
         if watching == item.id { ignorePath = item.id }
+        snapshot()
         titles.removeAll { $0.id == item.id }
         save(force: true)
     }
 
     func updateBookmark(_ scene: SceneBookmark, remove: Bool = false) {
         guard let profileKey, scene.item.point.valid else { return }
+        snapshot()
         var updated = bookmarks
         if let index = updated.firstIndex(where: { $0.id == scene.id }) {
             if remove { updated.remove(at: index) } else { updated[index] = scene }
@@ -152,6 +176,83 @@ final class WatchHistory: ObservableObject {
         var scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
         scenes[profileKey] = updated
         write(scenes, key: Self.bookmarkKey)
+    }
+
+    var archive: LibraryArchive { .init(titles: titles, bookmarks: bookmarks, personal: personal) }
+
+    func snapshot() {
+        guard let profileKey, defaults.bool(forKey: "libraryBackups") else { return }
+        var backups: [String: [LibraryArchive]] = read(Self.backupKey)
+        backups[profileKey] = [archive]
+        write(backups, key: Self.backupKey)
+        hasBackup = true
+    }
+
+    func clearBackups() {
+        defaults.removeObject(forKey: Self.backupKey)
+        hasBackup = false
+    }
+
+    func restoreBackup(for key: String) throws {
+        let backups: [String: [LibraryArchive]] = read(Self.backupKey)
+        guard let backup = backups[key]?.first else { throw LibraryError.invalid }
+        guard key == profileKey else { throw LibraryError.profileChanged }
+        var restored = try LibraryArchive.decode(JSONEncoder().encode(backup))
+        if !historyEnabled { restored.titles = [] }
+        try replaceLibrary(restored, for: key)
+    }
+
+    private var historyEnabled: Bool { defaults.object(forKey: "rememberTitles") as? Bool ?? true }
+
+    func importArchive(_ data: Data, for key: String) throws {
+        guard key == profileKey else { throw LibraryError.profileChanged }
+        var merged = archive
+        try merged.merge(LibraryArchive.decode(data), historyEnabled: historyEnabled)
+        try replaceLibrary(merged, for: key)
+    }
+
+    private func replaceLibrary(_ merged: LibraryArchive, for key: String) throws {
+        guard merged != archive else { return }
+        guard try JSONEncoder().encode(merged).count <= LibraryArchive.maxBytes else { throw LibraryError.tooLarge }
+        snapshot()
+        libraryRevision += 1
+        titles = merged.titles
+        bookmarks = merged.bookmarks
+        personal = merged.personal
+        save(force: true)
+        var scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
+        scenes[key] = bookmarks
+        write(scenes, key: Self.bookmarkKey)
+        savePersonal(key)
+    }
+
+    private func savePersonal(_ key: String) {
+        var libraries: [String: [PersonalLibrary]] = read(Self.personalKey)
+        libraries[key] = personal == PersonalLibrary() ? [] : [personal]
+        write(libraries, key: Self.personalKey)
+    }
+
+    func edit(_ change: (inout PersonalLibrary) -> Void) {
+        guard let profileKey else { return }
+        var updated = personal
+        change(&updated)
+        guard updated != personal else { return }
+        snapshot()
+        personal = updated
+        savePersonal(profileKey)
+    }
+
+    func toggle(_ item: SavedTitle, in section: LibrarySection) {
+        edit { $0.toggle(item, in: section) }
+    }
+
+    func moveQueue(from offsets: IndexSet, to target: Int) {
+        guard offsets.allSatisfy(personal.queue.indices.contains), (0...personal.queue.count).contains(target) else { return }
+        edit { $0.queue.move(fromOffsets: offsets, toOffset: target) }
+    }
+
+    func beginPlayback(_ path: String) {
+        edit { $0.queue.removeAll { $0.id == path } }
     }
 
     func complete(_ path: String) {
@@ -170,6 +271,7 @@ final class WatchHistory: ObservableObject {
         let item = RecentTitle(name: String(title.prefix(180)), point: point,
                                artwork: RecentTitle.imageURL(artwork) ?? previous?.artwork)
         guard titles.first != item else { return }
+        if titles.first?.id != path { snapshot() }
         titles = [item] + titles.lazy.filter { $0.id != path }.prefix(19)
         if lastSave?.id != path || lastSave?.name != item.name || sample.state == "Paused" ||
             abs(point.position - (lastSave?.point.position ?? -10)) >= 5 { save() }

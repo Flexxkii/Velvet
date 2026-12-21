@@ -34,11 +34,19 @@ struct Sidebar: View {
     @State private var term = ""
     @FocusState private var searching: Bool
 
-    private var selection: Binding<Catalogue?> {
-        Binding(get: { Catalogue(url: browser.url) }, set: { destination in
+    private enum Destination: Hashable { case web(Catalogue), local(LibrarySection) }
+
+    private var selection: Binding<Destination?> {
+        Binding(get: {
+            if let section = browser.library { return .local(section) }
+            return Catalogue(url: browser.url).map(Destination.web)
+        }, set: { destination in
             guard let destination else { return }
             searching = false
-            browser.open(destination)
+            switch destination {
+            case .web(let page): browser.open(page)
+            case .local(let section): browser.showLibrary(section)
+            }
         })
     }
 
@@ -68,20 +76,25 @@ struct Sidebar: View {
                 }
                 Section("Library") {
                     ForEach(LibrarySection.allCases, id: \.self) { section in
-                        Button {
-                            searching = false
-                            browser.sheet = section.sheet
-                        } label: {
-                            itemLabel(section.rawValue, symbol: section.icon, shortcut: nil)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .selectionDisabled()
-                        if section == .watching { row(.library) }
+                        itemLabel(section.rawValue, symbol: section.icon,
+                                  shortcut: section == .queue && !history.personal.queue.isEmpty ? String(history.personal.queue.count) : nil,
+                                  selected: browser.library == section)
+                            .tag(Destination.local(section))
+                        if section == .favourites { row(.library) }
                     }
                 }
+                Section("Collections") {
+                    ForEach(history.personal.collections) { collection in
+                        itemLabel(collection.name, symbol: "folder", shortcut: nil,
+                                  selected: browser.library == .collection(collection.id))
+                            .tag(Destination.local(.collection(collection.id)))
+                    }
+                    Button { browser.sheet = .newCollection } label: {
+                        itemLabel("New Collection…", symbol: "plus", shortcut: nil)
+                    }.buttonStyle(.plain).selectionDisabled().disabled(!history.recognized)
+                }
                 if let title = history.recent {
-                    Section("Up Next") {
+                    Section("Resume") {
                         ContinueWatchingRow(item: title) { browser.resume(title) }
                     }
                 }
@@ -113,8 +126,8 @@ struct Sidebar: View {
     private func row(_ destination: Catalogue) -> some View {
         let shortcut = Catalogue.allCases.firstIndex(of: destination).map { "⌘\($0 + 1)" }
         return itemLabel(destination.name, symbol: destination.symbol, shortcut: shortcut,
-                         selected: selection.wrappedValue == destination)
-            .tag(destination)
+                         selected: selection.wrappedValue == .web(destination))
+            .tag(Destination.web(destination))
     }
 
     private func itemLabel(_ title: String, symbol: String, shortcut: String?, selected: Bool = false) -> some View {
@@ -125,7 +138,7 @@ struct Sidebar: View {
                 .foregroundStyle(selected ? .primary : .secondary)
                 .frame(width: 20)
                 .accessibilityHidden(true)
-            Text(title).font(.body.weight(selected ? .semibold : .regular))
+            Text(title).font(.body.weight(selected ? .semibold : .regular)).lineLimit(1)
             Spacer(minLength: 0)
             if let shortcut { shortcutHint(shortcut) }
         }
@@ -208,13 +221,13 @@ struct NavigationCommands: Commands {
             Button("Quick Actions…") { browser.sheet = .palette }
                 .keyboardShortcut("k").disabled(!canPresent)
             ForEach(LibrarySection.allCases, id: \.self) { section in
-                Button(section.rawValue) { browser.sheet = section.sheet }.disabled(!canPresent)
+                Button(section.rawValue) { browser.showLibrary(section) }.disabled(!canPresent)
             }
             Divider()
             Button("Back", action: browser.back).keyboardShortcut("[")
-                .disabled(!browser.canGoBack)
+                .disabled(!browser.canGoBack && browser.library == nil)
             Button("Forward", action: browser.forward).keyboardShortcut("]")
-                .disabled(!browser.canGoForward)
+                .disabled(!browser.canGoForward || browser.library != nil)
             Button("Reload", action: browser.reload).keyboardShortcut("r")
             Divider()
             Button("Search Netflix", action: controls.focusSearch).keyboardShortcut("f")
@@ -225,22 +238,22 @@ struct NavigationCommands: Commands {
         }
         CommandMenu("Playback") {
             Button("Play or Pause") { browser.transport(.toggle) }
-                .disabled(!browser.isPlayer || browser.failure != nil)
+                .disabled(!browser.isPlayer || browser.failure != nil || browser.library != nil)
             Group {
                 Button("Back 10 Seconds") { browser.transport(.backward) }
                 Button("Forward 10 Seconds") { browser.transport(.forward) }
                 Button("Mute or Unmute") { browser.transport(.mute) }
             }
-            .disabled(!browser.isPlayer || browser.failure != nil)
+            .disabled(!browser.isPlayer || browser.failure != nil || browser.library != nil)
             SleepTimerMenu(timer: timer)
             Divider()
             Group {
                 Button("Episodes…") { browser.sheet = .episodes }.keyboardShortcut("e")
                 Button("Add Bookmark…") { browser.sheet = .bookmark }.keyboardShortcut("b")
-                Button("Audio & Subtitles") { session.languages.showMenu(browser: browser) }
+                Button("Audio & Subtitles") { browser.sheet = .languages }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Toggle Subtitles") {
-                    session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey)
+                    session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey, title: session.title)
                 }.keyboardShortcut("s", modifiers: [.command, .shift])
             }.disabled(!playerReady)
             Divider()

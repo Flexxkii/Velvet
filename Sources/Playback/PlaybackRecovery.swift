@@ -62,6 +62,13 @@ package struct RetryBudget {
         self.path = path
     }
 
+    package mutating func charge(limit: Int) -> Bool {
+        guard path != nil, attempts < min(3, limit) else { return false }
+        attempts += 1
+        deadline = nil
+        return true
+    }
+
     package enum Decision: Equatable {
         case none, offer, countdown(Int), reload
     }

@@ -35,7 +35,8 @@ struct Preferences: View {
     @AppStorage("miniPlayerSize") private var miniSize = MiniPlayerSize.medium
     @AppStorage("miniPlayerCorner") private var miniCorner = MiniPlayerCorner.bottomRight
     @AppStorage("miniPlayerSnap") private var miniSnap = true
-    @AppStorage("autoFullScreen") private var autoFullScreen = false
+    @AppStorage("miniPlayerOpacity") private var miniOpacity = 0.9
+    @AppStorage("playQueue") private var playQueue = false
     @AppStorage("showFinishTime") private var showFinishTime = false
     @AppStorage("showPlaybackHUD") private var showPlaybackHUD = true
     @AppStorage("skipIntros") private var skipIntros = false
@@ -82,8 +83,8 @@ struct Preferences: View {
     private var playback: some View {
         Form {
             Section {
-                Toggle("Automatically retry interrupted playback", isOn: $autoRetry)
-                Picker("Retry limit per title", selection: $retryLimit) {
+                Toggle("Automatically retry stalled pages and playback", isOn: $autoRetry)
+                Picker("Retry limit per page or title", selection: $retryLimit) {
                     ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
                 }
                 .disabled(!autoRetry)
@@ -107,11 +108,12 @@ struct Preferences: View {
         Form {
             LanguagePreferences(profileKey: history.profileKey)
             Section {
+                Toggle("Autoplay Up Next", isOn: $playQueue)
                 Toggle("Skip intros", isOn: $skipIntros)
                 Toggle("Skip recaps", isOn: $skipRecaps)
                 Toggle("Start the next episode", isOn: $advanceEpisodes)
             } header: { Text("Automatic playback") } footer: {
-                Text("When Netflix offers a matching button, you have three seconds to cancel. Netflix’s own autoplay setting still applies.")
+                Text("Up Next takes priority over automatic episode changes in iNetflix. Netflix’s own autoplay setting still applies.")
             }
         }
     }
@@ -131,8 +133,11 @@ struct Preferences: View {
                 Text("The player keeps the video’s aspect ratio and remembers your last size and position.")
             }
             Section("Controls") {
+                Slider(value: $miniOpacity, in: 0.4...1, step: 0.05) {
+                    Text("Control opacity")
+                } minimumValueLabel: { Text("40%") } maximumValueLabel: { Text("100%") }
                 LabeledContent("Enter or exit Mini Player", value: "⇧⌘M")
-                Text("Move the pointer over the video to play, pause, skip 10 seconds or choose a window size.")
+                Text("Move the pointer to reveal the timeline and volume controls. Double-click the video to return to the main window.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -140,12 +145,12 @@ struct Preferences: View {
 
     private var interface: some View {
         Form {
+            CinemaSettings()
             Section("Navigation") {
                 Toggle("Hide the sidebar when a title starts", isOn: $autoHideSidebar)
                 Toggle("Show video quality in the toolbar", isOn: $showQuality)
             }
             Section {
-                Toggle("Enter full screen when playback starts", isOn: $autoFullScreen)
                 Toggle("Show estimated finish time", isOn: $showFinishTime)
                 Toggle("Show volume and seek feedback", isOn: $showPlaybackHUD)
                 Toggle("Immersive playback", isOn: $immersivePlayback)
@@ -176,8 +181,10 @@ struct Preferences: View {
                         }
                     } message: { Text("Your Netflix account history will stay unchanged.") }
             } header: { Text("Continue Watching") } footer: {
-                Text("Keep up to 20 titles per recognized profile on this Mac. Turning this off clears automatic history. Saved bookmarks stay in your library. Signing out clears history, bookmarks and language choices for all profiles.")
+                Text("Keep up to 20 titles per recognized profile on this Mac. Turning this off clears automatic history. Saved bookmarks stay in your library. Switching profiles hides the previous library. Signing out clears all local viewer data and backups for every profile.")
             }
+            LibraryDataControls(browser: browser, history: history)
+            QualityMonitorSettings()
             Section("Diagnostics") {
                 LabeledContent("Playback Information", value: "⌘I")
                 LabeledContent("Netflix diagnostics", value: "⌃⌥⇧D")

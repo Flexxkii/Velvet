@@ -255,6 +255,101 @@ struct QualityHistoryTests {
         #expect(report.contains("Frame trend unavailable"))
     }
 
+    @Test func chartRangesFollowElapsedTimeAndKeepGaps() {
+        var history = QualityHistory()
+        for (second, width) in [(100, 320), (101, 640), (703, 960), (944, 1280), (999, 1920), (1000, 3840)] {
+            let sample = Reading(["report": "Playing bitrate (a/v): 100 / \(width) (\(width)x480)"])
+            history.observe(state: "Playing", at: Double(second), blocked: false, reading: sample)
+        }
+        let minute = history.trend(.minute)
+        #expect(minute.widths.compactMap { $0 } == [1280, 1920, 3840])
+        #expect(minute.widths[3] == 1280 && minute.widths[4] == nil)
+        let five = history.trend(.fiveMinutes)
+        #expect(five.widths.compactMap { $0 } == [960, 1280, 1920])
+        #expect(five.bitrates[59] == 1920)
+        #expect(history.trend(.fifteenMinutes).widths.compactMap { $0 } == [640, 960, 1280, 1920])
+        history.observe(state: "Buffering", at: 1001, blocked: false, reading: Reading())
+        #expect(history.trend(.fiveMinutes).buffering[59] == 1)
+    }
+
+    @Test func stabilityExplainsFailuresWithoutDoubleCounting() {
+        var history = QualityHistory()
+        // One change in width with frame drops, then an independent frame
+        // drop. The transition back to playing doesn't count as a check.
+        for i in 0...11 {
+            let reading = Reading(["width": i < 2 ? "3840" : "1920", "height": "1080",
+                                   "totalFrames": "\(40 + i * 24)", "droppedFrames": "\(min(i / 2, 2))"])
+            history.observe(state: i == 9 ? "Buffering" : "Playing", at: Double(i), blocked: false, reading: reading)
+            if i < 11 { #expect(history.stability.score == nil) }
+        }
+        let result = history.stability
+        #expect(result.checks == 10 && result.passed == 7)
+        #expect(result.buffering == 1 && result.widthDrops == 1 && result.frameDrops == 1)
+        #expect(result.score == 70 && result.frameChecks == 9)
+        #expect(history.report(for: Reading()).contains("Stability\t70/100"))
+        #expect(history.report(for: Reading()).contains(result.explanation))
+    }
+
+    @Test func briefDipsAndIncompleteBaselinesNeverNotify() {
+        let high = Reading(["width": "3840", "height": "1600"])
+        let low = Reading(["width": "1920", "height": "800"])
+        var history = QualityHistory()
+        var notices: [Int] = []
+        for second in 0...90 {
+            let raised = second < 9 || (21...31).contains(second) || second == 40 || (60...71).contains(second)
+            history.observe(state: "Playing", at: Double(second), blocked: false, reading: raised ? high : low)
+            if history.dropMonitor.notice != nil { notices.append(second) }
+        }
+        #expect(notices == [51, 82])
+    }
+
+    @Test(arguments: ["gap", "seek", "pause", "unknown", "buffer"])
+    func interruptedSamplesBreakContinuity(interruption: String) {
+        var history = QualityHistory()
+        for second in 0...40 {
+            if interruption == "gap" && (16...19).contains(second) { continue }
+            let action = second == 16 ? interruption : ""
+            let reading = action == "unknown" ? Reading() : Reading([
+                "width": second <= 10 ? "3840" : "1920", "height": "1080"
+            ])
+            let state = action == "pause" ? "Paused" : action == "buffer" ? "Buffering" : "Playing"
+            history.observe(state: state, at: Double(second), blocked: action == "seek", reading: reading)
+            #expect(history.dropMonitor.notice == nil)
+        }
+        #expect(history.stability.frameChecks == 0)
+    }
+
+    @Test func comparisonCarriesOnlyAnAnonymousSummaryAndExportUsesCurrentSession() {
+        let privateSample = Reading([
+            "title": "Secret", "position": "765.5", "duration": "1553",
+            "report": "Playing bitrate (a/v): 112 / 15789 (3840x1600)\nVideo Track: Codec: video/mp4;codecs=dvhe.05.01"
+        ])
+        var history = QualityHistory()
+        for i in 0...10 {
+            history.observe(state: "Playing", at: Double(i), blocked: false, reading: privateSample)
+        }
+        #expect(privateSample.overlayQuality?.contains("Dolby Vision") == true)
+        let report = history.report(for: Reading())
+        #expect(report.contains("Dolby Vision observed"))
+        #expect(!report.contains("Secret") && !report.contains("765.5"))
+        var next = history.nextSession().nextSession(startedAt: 20)
+        #expect(next.samples.isEmpty && next.stability.score == nil && next.peakVideoKbps == nil)
+        #expect(next.previousSession == history.summary)
+        #expect(next.previousSession?.confirmedDolbyVision == true)
+        #expect(next.previousSession?.stability == 100)
+        #expect(next.previousSession?.peakKbps == 15789)
+        let hd = Reading(["width": "1920", "height": "1080", "report": "HDR support: true"])
+        next.observe(state: "Playing", at: 20, blocked: false, reading: hd)
+        next.observe(state: "Playing", at: 21, blocked: false, reading: hd)
+        #expect(hd.overlayQuality == "1920 × 1080 · 1080p")
+        #expect(!next.summary.confirmedDolbyVision)
+        #expect(next.nextSession().previousSession == next.summary)
+        let exported = next.report(for: hd)
+        for excluded in ["Secret", "3840", "15789", "Dolby Vision", "dvhe", "765.5", "1553"] {
+            #expect(!exported.contains(excluded))
+        }
+    }
+
     @Test(arguments: ["nan", "inf", "-123", ""])
     func rejectsInvalidPlaybackValues(_ raw: String) {
         let reading = Reading(["position": raw, "duration": raw, "rate": raw, "title": "\n "])

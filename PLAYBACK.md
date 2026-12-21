@@ -1,5 +1,58 @@
 # Netflix playback test
 
+## iNetflix 0.7.0
+
+**Netflix delivered 3840 × 2160 Dolby Vision in Cinema Mode, the regular window, immersive playback and Mini Player.** Tested on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display, using [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). iNetflix keeps a single WKWebView with the default WebKit data store and user agent. The existing Netflix login and local 0.6 history survived the update.
+
+### First live run
+
+These are readings from Netflix diagnostics during one continuous build 7 session, before the final timing fix for Audio & Subtitles. Netflix reported Playing at 23.976 fps with codec dvhe.05.01, HDR support enabled and zero corrupted frames throughout these checkpoints. Frame counts are cumulative.
+
+| Mode | Position (s) | Stream dimensions | Video (kbps) | Frames | Dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Automatic full screen after starting from Up Next | 727.340 | 1920 × 1080 | 860 | 98 | 3 |
+| Cinema Mode with Trends | 741.319 | 3840 × 2160 | 1,645 | 413 | 3 |
+| Cinema Mode with compact overlay | 751.351 | 3840 × 2160 | 3,205 | 683 | 3 |
+| Window with toolbar | 762.900 | 3840 × 2160 | 17,680 | 891 | 7 |
+| Immersive, controls hidden | 766.912 | 3840 × 2160 | 17,680 | 982 | 7 |
+| Floating Mini Player | 769.921 | 3840 × 2160 | 17,680 | 1,072 | 7 |
+
+The incoming resolution is independent of window size. The window capture bounds changed from 2360 × 1480 pixels to 1024 × 576 pixels in Mini Player. This test establishes the incoming codec and dimensions. It does not measure HDR tone mapping or display brightness.
+
+The native Session view measured 2.1 seconds to first playback and 16.7 seconds from first playback to 4K. At 24 playing observations it showed one resolution change, no rebuffers, 21 bitrate samples and 96/100 stability. The 15-minute chart option updated the grouping to 15 seconds per interval. Later, after pausing, seeking and resizing, Netflix reported 186 dropped frames out of 1,557 at the paused checkpoint. That figure includes the discontinuity and is separate from the continuous playback table.
+
+### Feature checks
+
+- The first launch stalled while WebKit waited on macOS Keychain. The recovery notice appeared. Retry alone did not resolve that wait. Reopening the app restored Home without clearing local data or signing out.
+- Continue Watching showed the existing artwork, progress and 39 minutes remaining. Both grid and list modes were selectable. Adding the episode to Up Next, starting it from the queue and returning to the queue after playback left it empty. Queue autoplay was off.
+- Automatic Cinema Mode entered macOS full screen on the current display. The manual exit restored the normal window. The optional compact overlay matched Netflix’s stream after the next sample. Both temporary settings were restored.
+- Dragging the Mini Player scrubber requested 726.64 seconds. Netflix’s timeline confirmed 726.62 seconds. Double-clicking the floating video restored the original window size. The bookmark sheet used the paused timestamp and exposed notes and folder fields.
+- The first Mini Player language shortcut opened the native picker before Netflix had finished laying out its selections. The same menu in the regular window correctly showed English [Original] and English (CC). The revised code waits for the restored layout and the selected tracks, with a regression test for late labels.
+
+### Final ZIP verification
+
+The final ad hoc signed build 7 was tested again after the language change. The app opened the saved episode from the existing profile. The native Session view showed 2.1 seconds to first playback and 25.8 seconds to 4K. At the full-screen checkpoint, 25 of 28 playing observations included bitrate, stability was 100/100, and no rebuffers were observed. Netflix reported dvhe.05.01, 23.976 fps, HDR support enabled and zero corrupted frames at each checkpoint below.
+
+| Mode | Position (s) | Stream dimensions | Video (kbps) | Frames | Dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Main window during startup | 731.953 | 1920 × 1080 | 860 | 186 | 0 |
+| Native macOS full screen | 754.138 | 3840 × 2160 | 1,645 | 731 | 0 |
+| Immersive, controls hidden | 761.549 | 3840 × 2160 | 3,205 | 908 | 1 |
+| Regular window with Live panel | 762.552 | 3840 × 2160 | 7,460 | 908 | 1 |
+| Mini Player with Live panel | 770.568 | 3840 × 2160 | 11,388 | 1,118 | 1 |
+
+A reading during full-screen exit showed Paused at 757.769 seconds. Playback resumed without input and retained 4K Dolby Vision. The native panel can trail the Netflix bitrate by one poll. The stream’s adaptive bitrate varies between runs.
+
+- The first Audio & Subtitles request from Mini Player now showed both selected tracks and the option to remember them for the current series. The Episodes shortcut opened Season 2 with the current chapter selected.
+- A temporary local collection was created, populated from the Continue Watching card, searched by two words and removed. The test did not alter Netflix’s My List or the profile’s language choices.
+- The final paused player position was 724.113 seconds with volume 100% and mute off. Netflix reported 17,680 kbps, 183 dropped frames of 1,498 and zero corrupted frames after the backward seek. Diagnostics were closed. The app was left at Home with the original episode showing 39 minutes remaining.
+
+### Build and coverage
+
+All 139 release tests passed, with 86 app tests and 53 playback tests. Tests cover profile isolation, migration, import validation, backup restoration and undo, sign-out cleanup, queue timing, recovery limits, late language selections, full-screen restoration, Mini Player controls and quality reporting. Independent review identified queue timing, replay and backup issues that were fixed and reviewed again. The integration and live checks were performed in the main workspace with separate implementation work on loading and languages, Cinema Mode and Mini Player, and Quality Monitor.
+
+The app targets macOS 14 with SDK 27.3. Only macOS 27.3 and the internal display were exercised live. External display switching, a complete automatic queue handoff, an actual track change, library file panels, VoiceOver and a sustained drop alert were not exercised on the live account. The local build has an ad hoc signature and has not been notarized. Signature verification, both property lists, archive integrity and byte comparison of the packaged executable passed.
+
 ## iNetflix 0.6.0
 
 **Netflix delivered a 3840 × 2160 Dolby Vision stream in the main window, immersive view, macOS full screen and Mini Player.** The signed local build played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display. The app retained the same WKWebView, default user agent and Netflix player across window changes.

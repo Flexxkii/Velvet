@@ -29,11 +29,13 @@ struct QualityButton: View {
 }
 
 private struct PlaybackInfo: View {
-    private enum Section { case live, session, trends }
+    private enum Section { case live, session, trends, compare }
 
     let reading: Reading
     let history: QualityHistory
     @State private var section = Section.live
+    @State private var range = QualityRange.minute
+    @State private var explainStability = false
     @State private var copyResult: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -63,7 +65,7 @@ private struct PlaybackInfo: View {
                     Task { await QualityExport.save(text) }
                 }
                 .disabled(!canCopy && history.timeToFirstPlayback == nil && !history.hasMeasurements)
-                .help("Save the session report without titles, viewing positions or identifiers")
+                .help("Save the current session without titles, viewing positions or identifiers")
             }
             .controlSize(.small)
             resolution
@@ -71,6 +73,7 @@ private struct PlaybackInfo: View {
                 Text("Live").tag(Section.live)
                 Text("Session").tag(Section.session)
                 Text("Trends").tag(Section.trends)
+                Text("Compare").tag(Section.compare)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
@@ -111,8 +114,21 @@ private struct PlaybackInfo: View {
                         .foregroundStyle(.secondary)
                 }
             case .session:
-                Text("Playback health").font(.headline).accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Playback health").font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if let score = history.stability.score {
+                        Text("Stability \(score)/100").font(.headline)
+                    }
+                }
                 Text(history.healthSummary)
+                DisclosureGroup("How stability works", isExpanded: $explainStability) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(QualityStability.formula)
+                        Text(history.stability.explanation)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
                 if history.timeToFirstPlayback != nil {
                     Divider()
                     measurements(history.timingMeasurements)
@@ -125,20 +141,61 @@ private struct PlaybackInfo: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             case .trends:
-                if history.samples.count < 2 || !history.hasMeasurements {
+                Picker("Time range", selection: $range) {
+                    ForEach(QualityRange.allCases, id: \.self) { option in
+                        Text(option == .minute ? "Last minute" : "Last \(option.rawValue) minutes").tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                let trend = history.trend(range)
+                if history.samples.count < 2 || !trend.buffering.contains(where: { $0 != nil }) {
                     Text("Waiting for more samples…").foregroundStyle(.secondary)
                 } else {
-                    let samples = history.samples
-                    Trend(name: "Video width", unit: "px", values: samples.map(\.width))
-                    Trend(name: "Video bitrate", unit: "kbps", values: samples.map(\.videoKbps))
-                    Trend(name: "Rebuffering", unit: nil, values: samples.map { $0.rebuffering.map { $0 ? 1 : 0 } })
-                    Trend(name: "Dropped frames", unit: "per interval", values: samples.map(\.droppedFrames))
-                    Text("Last \(samples.count) samples, newest on the right. Gaps indicate missing data. Frame drops compare consecutive playing samples.")
+                    Trend(name: "Video width", unit: "px", values: trend.widths)
+                    Trend(name: "Video bitrate", unit: "kbps", values: trend.bitrates)
+                    Trend(name: "Rebuffering", unit: nil, values: trend.buffering)
+                    Trend(name: "Dropped frames", unit: "per sample", values: trend.drops)
+                    Text("Each \(range.rawValue) s interval shows minimum width and bitrate, any rebuffering and peak frame drops. Newest on the right. Gaps indicate missing data.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            case .compare:
+                if let previous = history.previousSession {
+                    comparison(previous)
+                } else {
+                    Text("Play another title to compare it with this session.")
+                }
+                Text("Only the previous session’s anonymous summary stays in memory. Export includes the current session only.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func comparison(_ previous: QualityHistory.Summary) -> some View {
+        let currentRows = history.summary.rows
+        let previousRows = previous.rows
+        return Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 8) {
+            GridRow {
+                Text("Measurement").gridColumnAlignment(.leading)
+                Text("Current")
+                Text("Previous")
+            }
+            .font(.headline)
+            Divider()
+            ForEach(previousRows.indices, id: \.self) { i in
+                let now = history.timeToFirstPlayback == nil ? "—" : currentRows[i].value
+                let prior = previousRows[i]
+                GridRow {
+                    Text(prior.name).foregroundStyle(.secondary)
+                    Text(now).fontWeight(.medium)
+                    Text(prior.value)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(prior.name)
+                .accessibilityValue("Current \(now), previous \(prior.value)")
+            }
+        }
     }
 
     private func measurements(_ rows: [(name: String, value: String)]) -> some View {
@@ -163,7 +220,7 @@ private enum QualityExport {
         panel.allowedContentTypes = [.plainText]
         panel.nameFieldStringValue = "Playback Session.txt"
         panel.canCreateDirectories = true
-        panel.message = "Includes session health, stream measurements and recent samples. Titles, viewing positions and identifiers are omitted."
+        panel.message = "Includes health, stream measurements and recent samples for this session only. Titles, viewing positions and identifiers are omitted."
         let response: NSApplication.ModalResponse
         if let window = NSApp.mainWindow {
             response = await panel.beginSheetModal(for: window)
@@ -219,12 +276,12 @@ private struct Trend: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
-        .accessibilityValue("\(summary). Measured in \(known.count) of the last \(values.count) samples.")
+        .accessibilityValue("\(summary). Measured in \(known.count) of the last \(values.count) intervals.")
     }
 
     private func summary(for known: [Int]) -> String {
         guard let low = known.min(), let high = known.max() else { return "Unavailable" }
-        guard let unit else { return "\(known.filter { $0 == 1 }.count) of \(known.count) samples" }
+        guard let unit else { return "\(known.filter { $0 == 1 }.count) of \(known.count) intervals" }
         let range = low == high ? low.formatted() : "\(low.formatted())–\(high.formatted())"
         return "\(range) \(unit)"
     }
