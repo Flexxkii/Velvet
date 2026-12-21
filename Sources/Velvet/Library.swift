@@ -303,9 +303,7 @@ struct Library: View {
         let image = entry.title.artwork ?? history.titles.first { $0.id == entry.title.id }?.artwork
         return Rectangle().fill(.quaternary).aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
-                AsyncImage(url: RecentTitle.imageURL(image?.absoluteString)) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
+                PosterImage(url: image) {
                     ZStack {
                         LinearGradient(colors: [.indigo.opacity(0.35), .black.opacity(0.55)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
