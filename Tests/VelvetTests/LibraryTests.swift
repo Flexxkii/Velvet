@@ -7,17 +7,17 @@ struct LibraryTests {
     private let one = SavedTitle(path: "/watch/1", name: "One")
     private let two = SavedTitle(path: "/watch/2", name: "Two")
 
-    private func isolated(_ test: (WatchHistory, UserDefaults) throws -> Void) throws {
+    private func isolated(_ test: @MainActor (WatchHistory, UserDefaults) async throws -> Void) async throws {
         let suite = "LibraryTests-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let history = WatchHistory(defaults: defaults)
         history.select(profile: "Viewer")
-        try test(history, defaults)
+        try await test(history, defaults)
     }
 
-    @Test func queueCollectionAndFavouriteAreIsolatedAndPersisted() throws {
-        try isolated { history, defaults in
+    @Test func queueCollectionAndFavouriteAreIsolatedAndPersisted() async throws {
+        try await isolated { history, defaults in
             let group = TitleCollection(name: "Evening")
             history.edit { $0.collections.append(group) }
             history.toggle(one, in: .collection(group.id))
@@ -46,8 +46,8 @@ struct LibraryTests {
         }
     }
 
-    @Test func oldBookmarksMigrateAndNotesRoundTripWithoutProfileOrAccountData() throws {
-        try isolated { history, defaults in
+    @Test func oldBookmarksMigrateAndNotesRoundTripWithoutProfileOrAccountData() async throws {
+        try await isolated { history, defaults in
             let key = try #require(history.profileKey)
             let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
             let title = RecentTitle(name: one.name, point: point)
@@ -67,13 +67,16 @@ struct LibraryTests {
             #expect(!String(decoding: data, as: UTF8.self).contains("Viewer"))
             #expect(try LibraryArchive.decode(data) == history.archive)
             history.select(profile: "Second")
-            #expect(throws: LibraryError.self) { try history.importArchive(data, for: key) }
+            let incoming = try LibraryArchive.decode(data)
+            await #expect(throws: LibraryError.profileChanged) {
+                try await history.importArchive(incoming, for: key) { true }
+            }
             #expect(history.bookmarks.isEmpty)
         }
     }
 
-    @Test func undoBookmarkDeletionRestoresSceneInPlaceAndPersistsOnce() throws {
-        try isolated { history, defaults in
+    @Test func undoBookmarkDeletionRestoresSceneInPlaceAndPersistsOnce() async throws {
+        try await isolated { history, defaults in
             let point = try #require(ResumePoint(path: one.path, position: 15.75, duration: 90))
             let title = RecentTitle(name: one.name, point: point)
             let scene = SceneBookmark(item: title, name: "Lookout", folder: "Ocean", notes: "Ship on horizon")
@@ -96,8 +99,8 @@ struct LibraryTests {
         }
     }
 
-    @Test func bookmarkUndoOnlyAppliesToTheLatestDeletion() throws {
-        try isolated { history, _ in
+    @Test func bookmarkUndoOnlyAppliesToTheLatestDeletion() async throws {
+        try await isolated { history, _ in
             let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
             let title = RecentTitle(name: one.name, point: point)
             let first = SceneBookmark(item: title, name: "First")
@@ -119,17 +122,16 @@ struct LibraryTests {
         }
     }
 
-    @Test func bookmarkUndoIsDiscardedWhenLeavingBookmarksOrChangingViewerData() throws {
-        try isolated { history, _ in
+    @Test func bookmarkUndoIsDiscardedWhenLeavingBookmarksOrChangingViewerData() async throws {
+        try await isolated { history, _ in
             let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
             let scene = SceneBookmark(item: RecentTitle(name: one.name, point: point), name: "One")
             let key = try #require(history.profileKey)
             let archive = LibraryArchive(titles: [], bookmarks: [], personal: PersonalLibrary(queue: [one]))
-            let data = try JSONEncoder().encode(archive)
-            let changes: [() throws -> Void] = [
+            let changes: [@MainActor () async throws -> Void] = [
                 { history.discardBookmarkUndo() },
                 { history.setPrivate(true) },
-                { try history.importArchive(data, for: key) },
+                { try await history.importArchive(archive, for: key) { true } },
                 { history.eraseViewerData() },
                 { history.select(profile: "Another viewer") }
             ]
@@ -137,7 +139,7 @@ struct LibraryTests {
                 history.updateBookmark(scene)
                 history.updateBookmark(scene, remove: true)
                 #expect(history.deletedBookmark != nil)
-                try change()
+                try await change()
                 #expect(history.deletedBookmark == nil)
                 history.undoBookmarkDeletion(scene.id)
                 #expect(history.bookmarks.isEmpty)
@@ -145,8 +147,8 @@ struct LibraryTests {
         }
     }
 
-    @Test func importKeepsLocalValuesAndRespectsHistoryOptOut() throws {
-        try isolated { history, defaults in
+    @Test func importKeepsLocalValuesAndRespectsHistoryOptOut() async throws {
+        try await isolated { history, defaults in
             let key = try #require(history.profileKey)
             let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
             let title = RecentTitle(name: one.name, point: point)
@@ -155,16 +157,125 @@ struct LibraryTests {
             scene.name = "Older"
             history.toggle(two, in: .queue)
             let input = LibraryArchive(titles: [title], bookmarks: [scene], personal: PersonalLibrary(queue: [one, two]))
-            let data = try JSONEncoder().encode(input)
             defaults.set(false, forKey: "rememberTitles")
-            try history.importArchive(data, for: key)
-            try history.importArchive(data, for: key)
+            try await history.importArchive(input, for: key) { true }
+            try await history.importArchive(input, for: key) { true }
             #expect(history.titles.isEmpty)
             #expect(history.personal.queue == [two, one])
             #expect(history.bookmarks.map(\.name) == ["Local"])
             defaults.set(true, forKey: "rememberTitles")
-            try history.importArchive(data, for: key)
+            try await history.importArchive(input, for: key) { true }
             #expect(history.titles == [title])
+        }
+    }
+
+    @Test func importRejectsOverBudgetListsBeforeMerging() throws {
+        let items = (1...1_001).map { SavedTitle(path: "/watch/\($0)", name: "One") }
+        let groups = (1...101).map { TitleCollection(name: "List \($0)") }
+        let title = RecentTitle(name: "One", point: try #require(ResumePoint(path: one.path, position: 5, duration: 10)))
+        let scenes = (1...1_001).map { SceneBookmark(item: title, name: "Scene \($0)") }
+        let empty = LibraryArchive(titles: [], bookmarks: [], personal: .init())
+        var large = empty
+        func reject(_ archive: LibraryArchive) throws {
+            let bytes = try JSONEncoder().encode(archive)
+            #expect(throws: LibraryError.tooManyEntries) { _ = try LibraryArchive.decode(bytes) }
+        }
+        large.titles = Array(repeating: title, count: 21)
+        try reject(large)
+        large = empty
+        large.bookmarks = scenes
+        try reject(large)
+        large = empty
+        large.personal.queue = items
+        try reject(large)
+        #expect(try !large.exportData().isEmpty)
+        large.personal = PersonalLibrary(favourites: items)
+        try reject(large)
+        large.personal = PersonalLibrary(collections: groups)
+        try reject(large)
+        large.personal.collections = [TitleCollection(name: "List", items: items)]
+        try reject(large)
+        large.personal.collections = groups.prefix(5).map { TitleCollection(id: $0.id, name: $0.name, items: Array(items.prefix(1_000))) }
+        try reject(large)
+    }
+
+    @Test func fileImportLimitsAndIdempotentMergeAtCapacity() async throws {
+        let items = (1...49).map { SavedTitle(path: "/watch/\($0)", name: "Title") }
+        let groups = (1...100).map { TitleCollection(name: "List \($0)", items: items) }
+        let input = LibraryArchive(titles: [], bookmarks: [], personal: .init(collections: groups))
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try JSONEncoder().encode(input).write(to: file)
+        let archive = try await LibraryArchive.read(from: file)
+        try await isolated { history, defaults in
+            let key = try #require(history.profileKey)
+            history.edit { $0.collections = [TitleCollection(id: groups[0].id, name: "Local", items: [two])] }
+            defaults.set(true, forKey: "libraryBackups")
+            try await history.importArchive(archive, for: key) { true }
+            let revision = history.libraryRevision
+            #expect(history.personal.collections.count == 100)
+            #expect(history.personal.collections.first?.name == "Local")
+            let expected = [two] + items.filter { $0.id != two.id }
+            #expect(history.personal.collections.first?.items == expected)
+            try await history.importArchive(archive, for: key) { true }
+            let extra = LibraryArchive(titles: [], bookmarks: [], personal: .init(queue: [one]))
+            await #expect(throws: LibraryError.tooManyEntries) {
+                try await history.importArchive(extra, for: key) { true }
+            }
+            #expect(history.libraryRevision == revision)
+            #expect(history.personal.queue.isEmpty)
+            try await history.restoreBackup(for: key) { true }
+            #expect(history.personal.collections.count == 1)
+            #expect(history.personal.collections.first?.items == [two])
+        }
+        try Data(count: LibraryArchive.maxBytes + 1).write(to: file)
+        await #expect(throws: LibraryError.tooLarge) { _ = try await LibraryArchive.read(from: file) }
+        await #expect(throws: LibraryError.invalid) { _ = try await LibraryArchive.read(from: file.deletingLastPathComponent()) }
+    }
+
+    @Test func cancelledImportPreservesAnExistingLibraryAndItsBackup() async throws {
+        try await isolated { history, defaults in
+            let key = try #require(history.profileKey)
+            let groups = (1...101).map { TitleCollection(name: "List \($0)") }
+            history.edit { $0.collections = groups }
+            defaults.set(true, forKey: "libraryBackups")
+            history.edit { $0.collections.removeAll() }
+            let input = LibraryArchive(titles: [], bookmarks: [], personal: .init(queue: [one]))
+            let pending = Task { @MainActor in
+                try await history.importArchive(input, for: key) { true }
+            }
+            pending.cancel()
+            await #expect(throws: CancellationError.self) { try await pending.value }
+            #expect(history.personal.queue.isEmpty)
+            try await history.restoreBackup(for: key) { true }
+            #expect(history.personal.collections == groups)
+        }
+    }
+
+    @Test func importRechecksAccessEditsAndHistoryBeforePublishing() async throws {
+        try await isolated { history, defaults in
+            let key = try #require(history.profileKey)
+            let input = LibraryArchive(titles: [], bookmarks: [], personal: .init(queue: [one]))
+            // Change state on the second access check, after background preparation.
+            var open = true
+            await #expect(throws: LibraryError.profileChanged) {
+                try await history.importArchive(input, for: key) {
+                    defer { open = false }
+                    return open
+                }
+            }
+            for change in [{ history.toggle(two, in: .queue) }, { defaults.set(false, forKey: "rememberTitles") }] {
+                var prepared = false
+                await #expect(throws: LibraryError.libraryChanged) {
+                    try await history.importArchive(input, for: key) {
+                        if prepared { change() }
+                        prepared = true
+                        return true
+                    }
+                }
+                #expect(history.personal.queue == [two])
+            }
+            #expect(history.libraryRevision == 0)
         }
     }
 
@@ -180,8 +291,8 @@ struct LibraryTests {
         #expect(throws: LibraryError.self) { _ = try LibraryArchive.decode(bytes) }
     }
 
-    @Test func backupRestoreClearAndErasure() throws {
-        try isolated { history, defaults in
+    @Test func backupRestoreClearAndErasure() async throws {
+        try await isolated { history, defaults in
             history.toggle(one, in: .queue)
             #expect(!history.hasBackup)
             let key = try #require(history.profileKey)
@@ -191,7 +302,7 @@ struct LibraryTests {
             history.select(profile: "Second")
             #expect(!history.hasBackup)
             history.select(profile: "Viewer")
-            try history.restoreBackup(for: key)
+            try await history.restoreBackup(for: key) { true }
             #expect(history.personal.queue == [one])
             history.clear()
             #expect(!history.hasBackup)
@@ -202,8 +313,8 @@ struct LibraryTests {
         }
     }
 
-    @Test func restoreReversesEditsAndCanBeUndone() throws {
-        try isolated { history, defaults in
+    @Test func restoreReversesEditsAndCanBeUndone() async throws {
+        try await isolated { history, defaults in
             defaults.set(true, forKey: "libraryBackups")
             let key = try #require(history.profileKey)
             let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
@@ -211,9 +322,9 @@ struct LibraryTests {
             history.updateBookmark(scene)
             scene.notes = "Second"
             history.updateBookmark(scene)
-            try history.restoreBackup(for: key)
+            try await history.restoreBackup(for: key) { true }
             #expect(history.bookmarks.first?.notes == "First")
-            try history.restoreBackup(for: key)
+            try await history.restoreBackup(for: key) { true }
             #expect(history.bookmarks.first?.notes == "Second")
         }
     }
