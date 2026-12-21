@@ -1,24 +1,11 @@
 import SwiftUI
 
-enum Appearance: String, CaseIterable {
-    case system = "System"
-    case dark = "Dark"
-    case light = "Light"
-
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .system: nil
-        case .dark: .dark
-        case .light: .light
-        }
-    }
-}
-
 struct Preferences: View {
     @ObservedObject var history: WatchHistory
     let browser: Browser
     @ObservedObject var lock: AppLock
     @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
+    @AppStorage(SoftwareUpdate.preference) private var checkAtLaunch = true
     @AppStorage("appearance") private var appearance = Appearance.dark
     @AppStorage("launchDashboard") private var launchDashboard = true
     @AppStorage("menuBarVisibility") private var menuVisibility = MenuBarVisibility.off
@@ -89,6 +76,7 @@ struct Preferences: View {
             } else { ContentUnavailableView.search(text: query) }
         }
         .formStyle(.grouped)
+        .velvetBackground(transparent: true)
         .frame(width: 750, height: 506)
     }
 
@@ -99,6 +87,11 @@ struct Preferences: View {
                     ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.segmented)
+            }
+            Section {
+                Toggle("Check for updates at launch", isOn: $checkAtLaunch)
+            } header: { Text("Software Update") } footer: {
+                Text("Velvet checks GitHub for new versions. You choose when to download and install them. To check now, choose Velvet → Check for Updates.")
             }
             Section {
                 Picker("Open on launch", selection: $launchDashboard) {

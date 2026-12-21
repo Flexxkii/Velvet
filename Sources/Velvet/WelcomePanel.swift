@@ -19,7 +19,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     private var keywords: String {
         switch self {
-        case .general: "appearance system light dark launch open home resume pause minimized window menu bar now playing media keys artwork"
+        case .general: "appearance system light dark oled black update updates startup automatic launch open home resume pause minimized window menu bar now playing media keys artwork"
         case .playback: "automatic recovery retry retrying frozen loading network sleep timer quit replay skip forward backward headphones disconnect prevent sleep display pause lock"
         case .watching: "language captions audio original fallback subtitles mute styling spoiler protection descriptions thumbnails episodes queue autoplay up next skip intros recaps"
         case .mini: "corner window floating player size position controls compact expanded automatic switching snap opacity inset"
@@ -41,11 +41,12 @@ struct WelcomePanel: View {
     let welcome: Bool
     @Environment(\.dismiss) private var dismiss
     @AppStorage("welcomed1") private var welcomed = false
+    @AppStorage(WhatsNew.seenKey) private var seenRelease = ""
 
     private var version: String {
         let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let build = info?["CFBundleVersion"] as? String ?? "10"
+        let version = info?["CFBundleShortVersionString"] as? String ?? WhatsNew.release
+        let build = info?["CFBundleVersion"] as? String ?? "11"
         return "Version \(version) (\(build))"
     }
 
@@ -68,7 +69,7 @@ struct WelcomePanel: View {
             Text("An independent macOS app. Netflix provides sign-in, the catalogue and playback. Local viewing history and saved titles stay on this Mac.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Button(welcome ? "Get Started" : "Done") {
-                if welcome { welcomed = true }
+                if welcome { welcomed = true; seenRelease = WhatsNew.release }
                 dismiss()
             }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
         }.padding(28).frame(width: 464)

@@ -5,6 +5,7 @@ import Playback
 @main
 struct VelvetApp: App {
     @NSApplicationDelegateAdaptor(AppActions.self) private var actions
+    @State private var updates = SoftwareUpdate()
     @StateObject private var timer = SleepTimer()
     @StateObject private var menuBar = MenuBarController()
     @StateObject private var browser = Browser()
@@ -30,6 +31,8 @@ struct VelvetApp: App {
                         }
                 }
             }
+                .environment(updates)
+                .task { await updates.checkAtLaunch() }
                 .onAppear {
                     actions.browser = browser
                     actions.controls = controls
@@ -47,6 +50,11 @@ struct VelvetApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Velvet") { browser.sheet = .about }
+                    .disabled(browser.accessLocked || browser.sheet != nil || controls.miniPlayer)
+                Button("Check for Updates…") {
+                    controls.window?.makeKeyAndOrderFront(nil)
+                    browser.sheet = .updates
+                }
                     .disabled(browser.accessLocked || browser.sheet != nil || controls.miniPlayer)
             }
             if !browser.accessLocked {
@@ -75,6 +83,8 @@ private struct CinemaWindow: View {
     @ObservedObject var recent: WatchHistory
     let menuBar: MenuBarController
     @AppStorage("menuBarVisibility") private var menuVisibility = MenuBarVisibility.off
+    @Environment(SoftwareUpdate.self) private var updates
+    @AppStorage(SoftwareUpdate.preference) private var checkAtLaunch = true
     @State private var appActive = NSApp.isActive
     private var concealed: Bool { (recent.privateViewing || recent.privacy.hideInactive) && !appActive }
     private var showMenuBar: Bool {
@@ -84,6 +94,7 @@ private struct CinemaWindow: View {
     @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @AppStorage("replayInterval") private var replayInterval = 15
     @AppStorage("welcomed1") private var welcomed = false
+    @AppStorage(WhatsNew.seenKey) private var seenRelease = ""
     @State private var miniSheet: AppSheet?
     @State private var beforeLibrary: NavigationSplitViewVisibility?
     @AppStorage("showQualityOverlay") private var showQualityOverlay = false
@@ -143,6 +154,7 @@ private struct CinemaWindow: View {
         NavigationSplitView(columnVisibility: $controls.columns) {
             Sidebar(browser: browser, controls: controls, history: recent)
                 .privacyCurtain(concealed)
+                .velvetBackground(transparent: true)
                 .navigationSplitViewColumnWidth(min: 212, ideal: 232, max: 285)
         } detail: {
             ZStack {
@@ -182,7 +194,7 @@ private struct CinemaWindow: View {
                             Button("Home") { browser.open(.home) }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.background)
+                        .velvetBackground()
                     }
                 }
                 .overlay(alignment: .top) {
@@ -235,6 +247,9 @@ private struct CinemaWindow: View {
                     TitleDetails(browser: browser, history: recent, request: request)
                 }
             case .homeSettings: HomeSettings()
+            case .sidebarSettings: SidebarSettings()
+            case .whatsNew: WhatsNew()
+            case .updates: UpdateSheet(updates: updates)
             case .quickAdd: QuickAddSheet(browser: browser, history: recent)
             case .link: LinkSheet(open: browser.load)
             case .shortcuts: ShortcutSheet()
@@ -245,7 +260,7 @@ private struct CinemaWindow: View {
             case .addQueue: QueueLink(history: recent)
             case .bookmark: AddBookmark(browser: browser, history: recent, session: session)
                 }
-            }.privacyCurtain(concealed)
+            }.privacyCurtain(concealed).velvetBackground(transparent: true)
         }
     }
 
@@ -255,13 +270,23 @@ private struct CinemaWindow: View {
         controls.toggleMiniPlayer()
     }
 
+    private var canShowUpdate: Bool {
+        updates.shouldNotify && checkAtLaunch && appActive && !browser.accessLocked &&
+            browser.sheet == nil && !browser.isPlayer && !controls.miniPlayer && !controls.minimized
+    }
+
     private var connectedCinema: some View {
         cinema
             .onAppear {
-                if !welcomed && browser.sheet == nil { browser.sheet = .welcome }
+                if browser.sheet == nil {
+                    browser.sheet = WhatsNew.introduction(welcomed: welcomed, seen: seenRelease)
+                }
                 browser.quickAdd.history = recent
                 session.system.onPrivacyLock = { [weak history = recent] in history?.setPrivate(true) }
                 session.start(browser: browser, controls: controls, timer: timer)
+            }
+            .onChange(of: canShowUpdate, initial: true) {
+                if canShowUpdate { browser.sheet = .updates }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
                 appActive = false
@@ -379,7 +404,7 @@ private struct CinemaWindow: View {
             }
             .task(id: page) { [page] in
                 await recent.identify(page, in: browser) {
-                    !session.system.isLocked && !controls.minimized && (browser.sheet == nil || browser.sheet == .welcome) && browser.library == nil
+                    !session.system.isLocked && !controls.minimized && (browser.sheet == nil || browser.sheet == .welcome || browser.sheet == .whatsNew) && browser.library == nil
                 }
             }
             .onChange(of: hideDelay, initial: true) {
@@ -503,7 +528,7 @@ extension View {
                 if concealed {
                     Label("Private Viewing", systemImage: "eye.slash.fill")
                         .font(.headline).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).velvetBackground()
                 }
             }
     }

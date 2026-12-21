@@ -29,6 +29,21 @@ struct SearchHit: Identifiable, Equatable {
         }
     }
 
+    static func scopes(for hits: [Self], watching: Bool, genre: String) -> [Scope] {
+        guard watching else { return Scope.allCases }
+        return Scope.allCases.filter { scope in
+            scope == .all || scope == .library || hits.contains { $0.matches(scope, genre: genre) }
+        }
+    }
+
+    mutating func apply(_ details: PreviewInfo) {
+        if !details.episodes.isEmpty || !details.season.isEmpty ||
+            details.length.localizedCaseInsensitiveContains("season") || details.length.lowercased() == "limited series" {
+            kind = .series
+        } else if let kind = details.format.flatMap(SearchHit.Kind.init) { self.kind = kind }
+        if let genres = details.genres, !genres.isEmpty { self.genres = genres }
+    }
+
     static func decode(_ text: String) -> [Self] {
         struct Card: Decodable {
             let path, name, artwork, kind: String
@@ -62,6 +77,25 @@ struct SearchHit: Identifiable, Equatable {
             }
             return hit
         }
+    }
+
+    @MainActor
+    static func discovered(_ term: String, in home: HomeState, profile: String?) -> [Self] {
+        let words = term.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let profile, !words.isEmpty else { return [] }
+        var seen = Set<String>()
+        var hits = [Self]()
+        for row in home.rows(for: profile) {
+            for card in row.items where words.allSatisfy({ card.name.localizedStandardContains($0) }) {
+                guard let item = card.item, seen.insert(item.id).inserted else { continue }
+                var hit = Self(item: item, detail: "Discover")
+                if item.catalogue, let details = home.preview(PreviewRequest(item: item, profile: profile, play: false)) {
+                    hit.apply(details)
+                }
+                hits.append(hit)
+            }
+        }
+        return hits
     }
 
     static func combine(_ online: [Self], local: [Self]) -> [Self] {
@@ -128,11 +162,7 @@ final class NetflixSearchSession: ObservableObject {
         // search sample must not discard the verified preview metadata.
         if pending != nil { pending = nil }
         var hit = results[index]
-        if !details.episodes.isEmpty || !details.season.isEmpty ||
-            details.length.localizedCaseInsensitiveContains("season") || details.length.lowercased() == "limited series" {
-            hit.kind = .series
-        } else if let kind = details.format.flatMap(SearchHit.Kind.init) { hit.kind = kind }
-        if let genres = details.genres, !genres.isEmpty { hit.genres = genres }
+        hit.apply(details)
         if hit != results[index] { results[index] = hit }
     }
 
@@ -166,6 +196,17 @@ extension Browser {
     }
 }
 
+extension View {
+    func confirmNetflixSearch(isPresented: Binding<Bool>, action: @escaping () -> Void) -> some View {
+        alert("Leave the current video?", isPresented: isPresented) {
+            Button("Keep Watching", role: .cancel) {}
+            Button("Search Netflix", action: action)
+        } message: {
+            Text("Searching the full Netflix catalogue stops playback.")
+        }
+    }
+}
+
 struct NetflixSearch: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
@@ -173,6 +214,7 @@ struct NetflixSearch: View {
     @State private var scope = SearchHit.Scope.all
     @State private var genre = ""
     @State private var selection: String?
+    @State private var confirmingSearch = false
 
     init(browser: Browser, history: WatchHistory) {
         self.browser = browser
@@ -194,19 +236,29 @@ struct NetflixSearch: View {
                     let columns = max(1, Int((geometry.size.width - 30) / 190))
                     let local = SearchHit.library(term, titles: history.titles, bookmarks: history.bookmarks,
                                                   personal: history.personal)
-                    let hits = SearchHit.combine(model.results, local: local)
+                    let catalogue = browser.isPlayer
+                        ? SearchHit.discovered(term, in: browser.homeState, profile: profile)
+                        : model.results
+                    let hits = SearchHit.combine(catalogue, local: local)
                     let genres = Set(hits.flatMap(\.genres)).sorted()
+                    let scopes = SearchHit.scopes(for: hits, watching: browser.isPlayer, genre: genre)
                     let rows = hits.filter { $0.matches(scope, genre: genre) }
                     VStack(spacing: 0) {
-                        header(rows, columns: columns, profile: profile, genres: genres)
+                        header(rows, columns: columns, profile: profile, genres: genres, scopes: scopes)
                         Divider()
                         if term.isEmpty {
                             suggestions
                         } else {
-                            grid(rows, columns: columns)
+                            grid(rows, columns: columns, profile: profile)
                         }
                     }
-                    .onChange(of: genres) {
+                    .onChange(of: rows.contains { $0.id == selection }, initial: true) { _, visible in
+                        if !visible { selection = nil }
+                    }
+                    .onChange(of: scopes, initial: true) {
+                        if !scopes.contains(scope) { scope = .all }
+                    }
+                    .onChange(of: genres, initial: true) {
                         if !genres.contains(genre) { genre = "" }
                     }
                 }
@@ -223,8 +275,10 @@ struct NetflixSearch: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
-        .onChange(of: model.query) { scope = .all; genre = ""; selection = nil }
+        .velvetBackground()
+        .confirmNetflixSearch(isPresented: $confirmingSearch, action: submit)
+        .onChange(of: currentProfile) { confirmingSearch = false }
+        .onChange(of: model.query) { scope = .all; genre = ""; selection = nil; confirmingSearch = false }
         .onChange(of: model.pending) { if model.pending != nil { selection = nil } }
         .onChange(of: scope) { selection = nil }
         .onChange(of: genre) { selection = nil }
@@ -234,13 +288,14 @@ struct NetflixSearch: View {
         }
     }
 
-    private func header(_ rows: [SearchHit], columns: Int, profile: String, genres: [String]) -> some View {
+    private func header(_ rows: [SearchHit], columns: Int, profile: String, genres: [String],
+                        scopes: [SearchHit.Scope]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if model.pending != nil { ProgressView().controlSize(.small).accessibilityLabel("Searching Netflix") }
-                if !model.submitted.isEmpty, model.pending == nil {
+                if !browser.isPlayer, model.pending != nil { ProgressView().controlSize(.small).accessibilityLabel("Searching Netflix") }
+                if !browser.isPlayer, !model.submitted.isEmpty, model.pending == nil {
                     Button("Show in Netflix", systemImage: "arrow.up.right.square") {
                         if Catalogue.query(in: browser.url) == model.submitted { browser.closeLibrary() }
                         else if let url = Catalogue.search(model.submitted) { browser.load(url) }
@@ -253,13 +308,16 @@ struct NetflixSearch: View {
                     PaletteField(text: Binding(get: { model.query }, set: { model.edit($0, profile: profile) }),
                                  move: { move($0 * columns, in: rows) }, submit: {
                         if let selected = rows.first(where: { $0.id == selection }) { open(selected) }
+                        else if browser.isPlayer { move(1, in: rows) }
                         else { submit() }
                     }, cancel: {
                         if selection != nil { selection = nil }
                         else if !term.isEmpty { model.edit("", profile: profile) }
                         else { browser.closeLibrary() }
                     }, placeholder: "Titles, collections, bookmarks and notes", fieldLabel: "Search",
-                                 fieldHelp: "Type to search your library. Return searches Netflix. Use Down to select a result, then Return to open it.",
+                                 fieldHelp: browser.isPlayer
+                                    ? "Search your library and Discover. Return selects the first result. Search Netflix leaves the video."
+                                    : "Type to search your library. Return searches Netflix. Use Down to select a result, then Return to open it.",
                                  horizontal: { step in
                         guard selection != nil else { return false }
                         move(step, in: rows)
@@ -275,13 +333,22 @@ struct NetflixSearch: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
-                Button("Search Netflix", action: submit)
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(term.isEmpty)
+                Button(browser.isPlayer ? "Search Netflix…" : "Search Netflix") {
+                    if browser.isPlayer { confirmingSearch = true }
+                    else { submit() }
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).disabled(term.isEmpty)
+            }
+            if browser.isPlayer {
+                Text("Search your library and titles loaded from Discover. Search Netflix leaves the current video.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !term.isEmpty {
                 HStack {
-                    Picker("Filter results", selection: $scope) {
-                        ForEach(SearchHit.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Picker("Filter results", selection: Binding(
+                        get: { scopes.contains(scope) ? scope : .all }, set: { scope = $0 }
+                    )) {
+                        ForEach(scopes, id: \.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 340)
                     if !genres.isEmpty {
                         Picker("Genre", selection: $genre) {
@@ -299,8 +366,10 @@ struct NetflixSearch: View {
     private var suggestions: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Typing searches your library. Press Return to search Netflix.")
-                    .foregroundStyle(.secondary)
+                if !browser.isPlayer {
+                    Text("Typing searches your library. Press Return to search Netflix.")
+                        .foregroundStyle(.secondary)
+                }
                 if !history.privateViewing && !history.searches.isEmpty {
                     HStack {
                         Text("Recent searches").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -324,12 +393,12 @@ struct NetflixSearch: View {
         }
     }
 
-    private func grid(_ rows: [SearchHit], columns: Int) -> some View {
+    private func grid(_ rows: [SearchHit], columns: Int, profile: String) -> some View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(statusText(count: rows.count)).foregroundStyle(.secondary)
-                    if rows.isEmpty, model.pending == nil {
+                    if rows.isEmpty, browser.isPlayer || model.pending == nil {
                         ContentUnavailableView {
                             Label("No matching titles", systemImage: "magnifyingglass")
                         } description: {
@@ -343,7 +412,10 @@ struct NetflixSearch: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns),
                               alignment: .leading, spacing: 20) {
                         ForEach(rows) { row in
-                            card(row).id(row.id)
+                            VStack(alignment: .leading, spacing: 8) {
+                                card(row)
+                                if browser.isPlayer { queueButton(row.item, profile: profile) }
+                            }.id(row.id)
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(24).padding(.bottom, browser.playerInset)
@@ -353,6 +425,7 @@ struct NetflixSearch: View {
     }
 
     private func statusText(count: Int) -> String {
+        if browser.isPlayer { return count == 1 ? "1 match" : "\(count) matches" }
         if model.pending != nil { return "Searching Netflix for “\(model.submitted)”…" }
         if model.submitted.isEmpty { return count == 1 ? "Your library · 1 match" : "Your library · \(count) matches" }
         if model.results.isEmpty { return browser.failure ?? "No Netflix cards available. Showing library matches." }
@@ -361,8 +434,19 @@ struct NetflixSearch: View {
 
     private var emptyDescription: String {
         if scope == .films || scope == .series { return "Only titles with a known format appear in this filter." }
+        if browser.isPlayer { return "Try another title or choose Search Netflix to leave the video and search the full catalogue." }
         if model.submitted.isEmpty { return "Press Return to search Netflix for “\(term)”." }
         return "Try another search or open the results in Netflix."
+    }
+
+    private func queueButton(_ item: SavedTitle, profile: String) -> some View {
+        let queued = history.personal.queue.contains { $0.id == item.id }
+        return Button(queued ? "Queued" : "Up Next", systemImage: queued ? "checkmark" : "plus") {
+            guard currentProfile == profile, browser.library == .search, browser.sheet == nil else { return }
+            history.toggle(item, in: .queue)
+        }
+        .accessibilityLabel(queued ? "Remove \(item.name) from Up Next" : "Add \(item.name) to Up Next")
+        .help(queued ? "Remove from Up Next" : "Add to Up Next")
     }
 
     private func card(_ row: SearchHit) -> some View {
@@ -402,7 +486,7 @@ struct NetflixSearch: View {
     }
 
     private func submit() {
-        guard currentProfile != nil else { return }
+        guard currentProfile != nil, browser.library == .search, browser.sheet == nil else { return }
         browser.submitSearch(term, history: history)
     }
 
@@ -423,7 +507,7 @@ struct NetflixSearch: View {
     }
 
     private var readRequest: Request? {
-        guard let id = model.pending, let key = currentProfile,
+        guard !browser.isPlayer, let id = model.pending, let key = currentProfile,
               browser.library == .search, browser.sheet == nil, !browser.loading else { return nil }
         return Request(id: id, document: browser.document, profile: key, term: model.submitted)
     }
