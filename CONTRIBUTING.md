@@ -16,7 +16,7 @@ Keep account details, cookies, profile names, library exports and screenshots of
 | Library and per-profile settings | [LibraryData.swift](Sources/Velvet/LibraryData.swift) and [ViewerPreferences.swift](Sources/Velvet/ViewerPreferences.swift) |
 | Bundle, sandbox and icon | [Packaging](Packaging) |
 
-Open [Package.swift](Package.swift) in Xcode. Velvet has no third-party package dependencies. The [build instructions](README.md#build-and-run) list the toolchain requirements.
+Open [Package.swift](Package.swift) in Xcode 27. The package uses Swift tools 6.2, but the Swift 6.3.3 compiler in Xcode 26.6 crashed while compiling Velvet in release mode. If you see a `SmallVector unable to grow` error, check `xcodebuild -version` and `swift --version` in Terminal and select Xcode 27 in **Xcode → Settings → Locations → Command Line Tools**.
 
 ## Test a change
 
