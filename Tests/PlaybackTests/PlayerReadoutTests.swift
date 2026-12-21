@@ -182,3 +182,88 @@ struct PlayerReadoutTests {
         #expect(try await send("toggle") == [false, false])
     }
 }
+
+extension PlayerReadoutTests {
+    @Test(.timeLimit(.minutes(1))) func userShortcutsAndNetflixSeekButtons() async throws {
+        let view = try await fixture("""
+            <video></video><input><button aria-label="Seek back">Back</button>
+            <button data-uia="control-forward10">Next</button>
+            """, on: "/watch/123")
+        let script = """
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {videoWidth:{value:1920},videoHeight:{value:1080},duration:{value:60}});
+            v.muted = false;
+            const clicks = [];
+            for (const button of document.querySelectorAll('button'))
+                button.addEventListener('click', () => clicks.push(button.textContent));
+            \(PlayerReadout.shortcuts);
+            function key(k, options = {}, target = v) {
+                target.dispatchEvent(new KeyboardEvent('keydown', {key:k, bubbles:true, cancelable:true, ...options}));
+            }
+            key('m', {}, document.querySelector('input'));
+            key('m', {metaKey:true});
+            key('m', {repeat:true});
+            clicks.push(String(v.muted));
+            key('m');
+            clicks.push(String(v.muted));
+            key('ArrowLeft');
+            key('ArrowRight');
+            clicks
+            """
+        let data = try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+        #expect(data as? [String] == ["false", "true", "Back", "Next"])
+        _ = try await view.callAsyncJavaScript(PlayerReadout.transport, arguments: [
+            "action": "forward", "expectedPath": "/watch/456"
+        ], in: nil, contentWorld: .defaultClient)
+        let count = try await view.evaluateJavaScript("clicks.length", in: nil, contentWorld: .defaultClient)
+        #expect(count as? Int == 4)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func resumeSeeksOnlyWithinBufferedMatchingMovie() async throws {
+        let view = try await fixture("<video></video>", on: "/watch/123")
+        _ = try await view.evaluateJavaScript("""
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {
+                videoWidth:{value:1920}, videoHeight:{value:1080}, duration:{value:500},
+                currentTime:{value:10, writable:true}, buffered:{value:{length:1,start:()=>0,end:()=>100}}
+            });
+            true
+            """, in: nil, contentWorld: .defaultClient)
+        func restore(_ position: Int, _ length: Int = 500, startOnly: Bool = false) async throws -> Bool {
+            let result = try await view.callAsyncJavaScript(PlayerReadout.restore, arguments: [
+                "expectedPath": "/watch/123", "seconds": position, "length": length, "onlyAtStart": startOnly
+            ], in: nil, contentWorld: .defaultClient)
+            return result as? Bool == true
+        }
+        #expect(try await !restore(30, 600))
+        #expect(try await !restore(30, startOnly: true))
+        #expect(try await !restore(120))
+        #expect(try await restore(30))
+        #expect(try await !restore(30))
+    }
+}
+
+extension PlayerReadoutTests {
+    @Test(.timeLimit(.minutes(1))) func miniPlayerUsesPlayerShortcutWhenControlsFade() async throws {
+        let view = try await fixture("""
+            <video></video><button hidden aria-label="Seek back">Back</button>
+            """, on: "/watch/123")
+        let script = """
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {videoWidth:{value:1920},videoHeight:{value:1080},duration:{value:300}});
+            const keys = [];
+            \(PlayerReadout.shortcuts);
+            document.addEventListener('keydown', e => keys.push(e.key));
+            document.addEventListener('keyup', e => keys.push(e.key));
+            true
+            """
+        _ = try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+        for action in ["backward", "forward"] {
+            _ = try await view.callAsyncJavaScript(PlayerReadout.transport, arguments: [
+                "action": action, "expectedPath": "/watch/123"
+            ], in: nil, contentWorld: .defaultClient)
+        }
+        let keys = try await view.evaluateJavaScript("keys", in: nil, contentWorld: .defaultClient)
+        #expect(keys as? [String] == ["ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight"])
+    }
+}

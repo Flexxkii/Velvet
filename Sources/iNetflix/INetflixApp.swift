@@ -4,23 +4,29 @@ import Playback
 
 @main
 struct INetflixApp: App {
+    @NSApplicationDelegateAdaptor(AppActions.self) private var actions
+    @StateObject private var timer = SleepTimer()
     @StateObject private var browser = Browser()
     @StateObject private var controls = WindowControls()
     @AppStorage("appearance") private var appearance = Appearance.dark
 
     var body: some Scene {
         Window("iNetflix", id: "player") {
-            CinemaWindow(browser: browser, controls: controls)
+            CinemaWindow(browser: browser, controls: controls, timer: timer, recent: actions.history)
+                .onAppear {
+                    actions.browser = browser
+                    actions.controls = controls
+                }
                 .preferredColorScheme(appearance.colorScheme)
                 .tint(.red)
         }
         .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
         .commands {
-            NavigationCommands(browser: browser, controls: controls)
+            NavigationCommands(browser: browser, controls: controls, timer: timer)
         }
         Settings {
-            Preferences()
+            Preferences(history: actions.history, browser: browser)
                 .preferredColorScheme(appearance.colorScheme)
                 .tint(.red)
         }
@@ -30,6 +36,9 @@ struct INetflixApp: App {
 private struct CinemaWindow: View {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
+    let timer: SleepTimer
+    let recent: WatchHistory
+    @AppStorage("rememberTitles") private var rememberTitles = true
     @AppStorage("autoHideSidebar") private var autoHideSidebar = true
     @AppStorage("showQuality") private var showQuality = true
     @AppStorage("immersivePlayback") private var immersivePlayback = true
@@ -44,23 +53,33 @@ private struct CinemaWindow: View {
     private var hideDelay: Double? {
         guard immersivePlayback, browser.canShowInfo, !browser.loading, !sidebarVisible,
               !controls.showingInfo, !controls.minimized, session.reading.playingVideo,
-              !session.offerRetry else { return nil }
+              session.retryMessage == nil, !controls.miniPlayer else { return nil }
         return immersiveDelay
     }
 
     private var monitor: PlaybackSession.Monitor {
-        .init(path: browser.isPlayer && browser.failure == nil ? browser.url?.path : nil,
-              document: browser.document, details: showQuality || controls.showingInfo,
-              nowPlaying: nowPlaying)
+        .init(path: browser.requestedPath,
+              document: browser.document, failed: browser.failedPlayer, details: showQuality || controls.showingInfo || controls.miniPlayer,
+              nowPlaying: nowPlaying, remember: rememberTitles)
     }
 
-    var body: some View {
+    private var page: WatchHistory.Page {
+        .init(url: browser.url, document: browser.document, loading: browser.loading, enabled: rememberTitles)
+    }
+
+    private var cinema: some View {
         NavigationSplitView(columnVisibility: $controls.columns) {
-            Sidebar(browser: browser, controls: controls)
+            Sidebar(browser: browser, controls: controls, history: recent)
                 .navigationSplitViewColumnWidth(min: 212, ideal: 232, max: 285)
         } detail: {
             PlayerView(browser: browser, controls: controls)
                 .background(.black, ignoresSafeAreaEdges: [])
+                .overlay {
+                    if controls.miniPlayer && browser.canShowInfo {
+                        MiniPlayerOverlay(controls: controls, reading: session.reading,
+                                          history: session.history, transport: browser.transport)
+                    }
+                }
                 .overlay {
                     if let failure = browser.failure {
                         ContentUnavailableView {
@@ -68,7 +87,7 @@ private struct CinemaWindow: View {
                         } description: {
                             Text(failure)
                         } actions: {
-                            Button("Try Again", action: browser.reload)
+                            Button("Try Again") { session.retry(browser) }
                             Button("Home") { browser.open(.home) }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -76,11 +95,11 @@ private struct CinemaWindow: View {
                     }
                 }
                 .overlay(alignment: .top) {
-                    if session.offerRetry && browser.canShowInfo {
-                        RetryNotice(waitingForStart: session.reading.state == "Paused", retry: {
-                            session.dismissRetry()
-                            browser.reload()
-                        }, dismiss: session.dismissRetry)
+                    if let message = session.retryMessage, browser.canShowInfo || browser.failedPlayer {
+                        RetryNotice(message: message, retry: { session.retry(browser) }, dismiss: session.dismissRetry)
+                    } else if session.offline && !session.reading.playingVideo && browser.failure == nil {
+                        Label("You’re offline", systemImage: "wifi.slash")
+                            .padding(10).background(.regularMaterial, in: Capsule()).padding(12)
                     } else if browser.loading {
                         ProgressView(value: browser.progress)
                             .progressViewStyle(.linear)
@@ -89,71 +108,84 @@ private struct CinemaWindow: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .ignoresSafeArea(.container, edges: immersion.hidden ? .top : [])
+                .ignoresSafeArea(.container, edges: immersion.hidden || controls.miniPlayer ? .top : [])
                 .navigationTitle(browser.isPlayer ? (session.title ?? browser.title) : browser.title)
-                .toolbar(immersion.hidden ? .hidden : .visible, for: .windowToolbar)
+                .toolbar(immersion.hidden || controls.miniPlayer ? .hidden : .visible, for: .windowToolbar)
                 .toolbar { navigationToolbar }
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: controls.minimum.width, minHeight: controls.minimum.height)
         .background(WindowReader(attach: controls.attach))
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willMiniaturizeNotification)) { note in
-            guard pauseWhenMinimized, let window = note.object as? NSWindow, window === controls.window else { return }
-            session.minimizing(browser)
-        }
-        .onChange(of: controls.minimized && pauseWhenMinimized) {
-            if !controls.minimized || !pauseWhenMinimized { session.cancelPendingPause() }
-        }
-        .onChange(of: controls.miniPlayer) {
-            Task { @MainActor in
-                await Task.yield()
-                controls.applyFrame()
+        .sheet(item: $browser.sheet) { sheet in
+            switch sheet {
+            case .link: LinkSheet(open: browser.load)
+            case .shortcuts: ShortcutSheet()
             }
         }
-        .onChange(of: sidebarVisible, initial: true) {
-            controls.sidebarChanged(whileWatching: browser.isPlayer)
-            browser.updateCatalogue(sidebarVisible: sidebarVisible)
-        }
-        .onChange(of: browser.url) {
-            browser.updateCatalogue(sidebarVisible: sidebarVisible)
-        }
-        .task(id: monitor) { [monitor] in
-            await session.monitor(monitor, browser: browser, controls: controls)
-        }
-        .onChange(of: hideDelay, initial: true) {
-            immersion.setActive(hideDelay != nil, window: controls.window, seconds: hideDelay)
-        }
-        .onDisappear {
-            immersion.stop()
-            session.clear()
-            controls.saveFrame()
-        }
-        .onChange(of: browser.isPlayer) { _, active in
-            withAnimation(reduceMotion ? nil : .default) {
-                controls.playerChanged(active: active, hideSidebar: autoHideSidebar)
+    }
+
+    var body: some View {
+        cinema
+            .onAppear {
+                session.start(browser: browser, controls: controls, timer: timer)
             }
-        }
-        .onChange(of: controls.floating) { _, onTop in
-            controls.window?.level = onTop || controls.miniPlayer ? .floating : .normal
-        }
-        .onChange(of: browser.canShowInfo ? browser.url : nil) {
-            controls.showingInfo = false
-        }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willMiniaturizeNotification)) { note in
+                guard pauseWhenMinimized, let window = note.object as? NSWindow, window === controls.window else { return }
+                session.pause(browser)
+            }
+            .onChange(of: controls.minimized && pauseWhenMinimized) {
+                if !controls.minimized || !pauseWhenMinimized { session.cancelPendingPause() }
+            }
+            .onChange(of: controls.miniPlayer) {
+                Task { @MainActor in
+                    await Task.yield()
+                    controls.applyFrame()
+                }
+            }
+            .onChange(of: sidebarVisible, initial: true) {
+                controls.sidebarChanged(whileWatching: browser.isPlayer)
+                browser.updateCatalogue(sidebarVisible: sidebarVisible)
+            }
+            .onChange(of: browser.url) {
+                browser.updateCatalogue(sidebarVisible: sidebarVisible)
+            }
+            .task(id: monitor) { [monitor] in
+                await session.monitor(monitor, browser: browser, controls: controls, recent: recent, timer: timer)
+            }
+            .task(id: page) { [page] in
+                await recent.identify(page, in: browser) {
+                    !session.system.isLocked && !controls.minimized && browser.sheet == nil
+                }
+            }
+            .onChange(of: hideDelay, initial: true) {
+                immersion.setActive(hideDelay != nil, window: controls.window, seconds: hideDelay)
+            }
+            .onDisappear {
+                immersion.stop()
+                recent.save()
+                session.system.stop()
+                timer.onExpire = nil
+                timer.cancel()
+                timer.observe(path: nil)
+                session.clear()
+                controls.saveFrame()
+            }
+            .onChange(of: browser.isPlayer) { _, active in
+                withAnimation(reduceMotion ? nil : .default) {
+                    controls.playerChanged(active: active, hideSidebar: autoHideSidebar)
+                }
+            }
+            .onChange(of: controls.floating) { _, onTop in
+                controls.window?.level = onTop || controls.miniPlayer ? .floating : .normal
+            }
+            .onChange(of: browser.canShowInfo ? browser.url : nil) {
+                controls.showingInfo = false
+            }
     }
 
     @ToolbarContentBuilder
     private var navigationToolbar: some ToolbarContent {
-        if controls.miniPlayer {
-            ToolbarItem(placement: .navigation) { miniPlayerButton }
-            ToolbarItem {
-                let paused = !session.reading.playingVideo && session.reading.state != "Buffering"
-                Button(paused ? "Play" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") {
-                    browser.transport(.toggle)
-                }
-                .help("Play or pause")
-                .disabled(session.reading.state == nil || session.reading.state == "Ended")
-            }
-        } else {
+        if !controls.miniPlayer {
             ToolbarItemGroup(placement: .navigation) {
                 Button("Back", systemImage: "chevron.left", action: browser.back)
                     .disabled(!browser.canGoBack).help("Back (⌘[)")
@@ -162,7 +194,7 @@ private struct CinemaWindow: View {
             }
         }
 
-        if browser.canShowInfo {
+        if browser.canShowInfo && !controls.miniPlayer {
             ToolbarItem {
                 QualityButton(reading: session.reading, history: session.history,
                               showQuality: showQuality && !controls.miniPlayer, showingInfo: $controls.showingInfo)

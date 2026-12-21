@@ -1,7 +1,7 @@
 import MediaPlayer
 
 enum TransportCommand: String, Sendable {
-    case play, pause, toggle
+    case play, pause, toggle, backward, forward, volumeUp, volumeDown, mute
 }
 
 @MainActor

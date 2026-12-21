@@ -1,4 +1,4 @@
-/// Tracks one watch navigation. A retry is always the viewer's choice.
+/// Detect sustained startup and playback stalls within a single document.
 package struct PlaybackRecovery {
     package private(set) var shouldOfferRetry = false
     private var starting = true
@@ -44,5 +44,38 @@ package struct PlaybackRecovery {
     package mutating func dismiss() {
         dismissed = true
         shouldOfferRetry = false
+    }
+}
+
+/// A retry is charged to the watch path, not the WebKit document it reloads.
+/// Keep the cap even if the new document immediately stalls again.
+package struct RetryBudget {
+    package private(set) var path: String?
+    package private(set) var attempts = 0
+    private var deadline: ContinuousClock.Instant?
+
+    package init() {}
+
+    package mutating func navigate(to path: String?) {
+        if self.path != path { attempts = 0 }
+        deadline = nil
+        self.path = path
+    }
+
+    package enum Decision: Equatable {
+        case none, offer, countdown(Int), reload
+    }
+
+    package mutating func decide(stalled: Bool, limit: Int, now: ContinuousClock.Instant = .now) -> Decision {
+        guard stalled, path != nil else { deadline = nil; return .none }
+        guard attempts < min(3, limit) else { deadline = nil; return .offer }
+        let target = deadline ?? (now + .seconds(5))
+        deadline = target
+        if now < target {
+            return .countdown(max(1, Int((now.duration(to: target) / .seconds(1)).rounded(.up))))
+        }
+        attempts += 1
+        deadline = nil
+        return .reload
     }
 }

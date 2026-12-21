@@ -30,6 +30,7 @@ extension Catalogue {
 struct Sidebar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
+    @ObservedObject var history: WatchHistory
     @State private var term = ""
     @FocusState private var searching: Bool
 
@@ -63,6 +64,11 @@ struct Sidebar: View {
                     }
                 }
                 Section("Library") { row(.library) }
+                if let title = history.recent {
+                    Section("Continue Watching") {
+                        ContinueWatchingRow(item: title) { browser.resume(title) }
+                    }
+                }
             }
             .listStyle(.sidebar)
             .environment(\.defaultMinListRowHeight, 36)
@@ -163,8 +169,18 @@ struct NavigationCommands: Commands {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
 
+    @ObservedObject var timer: SleepTimer
+
     var body: some Commands {
         SidebarCommands()
+        CommandGroup(after: .newItem) {
+            Button("Open Netflix Link…") { browser.sheet = .link }.keyboardShortcut("l")
+                .disabled(browser.fullscreenState != .notInFullscreen)
+        }
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") { browser.sheet = .shortcuts }.keyboardShortcut("/")
+                .disabled(browser.fullscreenState != .notInFullscreen)
+        }
         CommandMenu("Go") {
             Button("Back", action: browser.back).keyboardShortcut("[")
                 .disabled(!browser.canGoBack)
@@ -181,10 +197,30 @@ struct NavigationCommands: Commands {
         CommandMenu("Playback") {
             Button("Play or Pause") { browser.transport(.toggle) }
                 .disabled(!browser.isPlayer || browser.failure != nil)
+            Group {
+                Button("Back 10 Seconds") { browser.transport(.backward) }
+                Button("Forward 10 Seconds") { browser.transport(.forward) }
+                Button("Mute or Unmute") { browser.transport(.mute) }
+            }
+            .disabled(!browser.isPlayer || browser.failure != nil)
+            SleepTimerMenu(timer: timer)
+            Divider()
             Button(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player",
                    action: controls.toggleMiniPlayer)
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(!browser.canShowInfo || controls.fullScreen)
+            if controls.miniPlayer {
+                Menu("Mini Player Size") {
+                    ForEach(MiniPlayerSize.allCases, id: \.self) { size in
+                        Button(size.rawValue) { controls.resizeMiniPlayer(to: size) }
+                    }
+                }
+                Menu("Move to Corner") {
+                    ForEach(MiniPlayerCorner.allCases, id: \.self) { corner in
+                        Button(corner.rawValue) { controls.moveMiniPlayer(to: corner) }
+                    }
+                }
+            }
             Divider()
             Toggle("Playback Information", isOn: $controls.showingInfo)
                 .keyboardShortcut("i").disabled(!browser.canShowInfo)

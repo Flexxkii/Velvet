@@ -79,3 +79,34 @@ struct PlaybackRecoveryTests {
         monitor.sample(99, "Playing", 5, expectRetry: true)
     }
 }
+
+struct AutomaticRetryTests {
+    @Test func limitsAttemptsAcrossReloadsButResetsForNewTitle() {
+        let start = ContinuousClock.now
+        var policy = RetryBudget()
+        policy.navigate(to: "/watch/1")
+        #expect(policy.decide(stalled: true, limit: 0, now: start) == .offer)
+        #expect(policy.decide(stalled: true, limit: 1, now: start) == .countdown(5))
+        #expect(policy.decide(stalled: true, limit: 1, now: start + .seconds(4)) == .countdown(1))
+        #expect(policy.decide(stalled: true, limit: 1, now: start + .seconds(5)) == .reload)
+        policy.navigate(to: "/watch/1")
+        #expect(policy.decide(stalled: true, limit: 1, now: start + .seconds(50)) == .offer)
+        policy.navigate(to: "/watch/2")
+        #expect(policy.attempts == 0)
+        #expect(policy.decide(stalled: true, limit: 1, now: start + .seconds(60)) == .countdown(5))
+    }
+
+    @Test func cancelWhenStateChangesAndClampLimit() {
+        let start = ContinuousClock.now
+        var policy = RetryBudget()
+        policy.navigate(to: "/watch/1")
+        #expect(policy.decide(stalled: true, limit: 2, now: start) == .countdown(5))
+        #expect(policy.decide(stalled: false, limit: 2, now: start + .seconds(3)) == .none)
+        for index in 1...3 {
+            let time = start + .seconds(10 * index)
+            #expect(policy.decide(stalled: true, limit: 100, now: time) == .countdown(5))
+            #expect(policy.decide(stalled: true, limit: 100, now: time + .seconds(5)) == .reload)
+        }
+        #expect(policy.decide(stalled: true, limit: 100, now: start + .seconds(40)) == .offer)
+    }
+}

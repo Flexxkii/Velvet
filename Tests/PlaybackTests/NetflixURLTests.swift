@@ -33,3 +33,23 @@ struct NetflixURLTests {
         #expect(!NetflixURL.isPlayer(URL(string: "https://help.netflix.com/watch/123")))
     }
 }
+
+struct SharedLinkTests {
+    @Test func rebuildsTitleAndEpisodeLinks() {
+        #expect(NetflixURL.sharedLink(" https://netflix.com/nl-en/title/123?tracking=foo ")?.absoluteString ==
+                "https://www.netflix.com/title/123")
+        #expect(NetflixURL.sharedLink("https://www.netflix.com/watch/456#t=7")?.absoluteString ==
+                "https://www.netflix.com/watch/456")
+        #expect(NetflixURL.sharedLink("https://www.netflix.com/browse?jbv=789")?.absoluteString ==
+                "https://www.netflix.com/title/789")
+    }
+
+    @Test func rejectsOtherActionsAndOrigins() {
+        for url in ["https://www.netflix.com/logout", "https://help.netflix.com/watch/123",
+                    "https://www.netflix.com/watch/123/logout", "https://foo@netflix.com/watch/123",
+                    "https://netflix.com/browse?jbv=123%2Fedit", "file:///watch/1",
+                    "https://netflix.com.example.org/watch/123", "http://www.netflix.com/title/123"] {
+            #expect(NetflixURL.sharedLink(url) == nil)
+        }
+    }
+}

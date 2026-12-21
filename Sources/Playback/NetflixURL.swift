@@ -9,6 +9,29 @@ public enum NetflixURL {
         return host == "netflix.com" || host.hasSuffix(".netflix.com")
     }
 
+    /// Rebuild shared links without tracking parameters or navigation actions.
+    public static func sharedLink(_ input: String) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: text), allows(url),
+              ["netflix.com", "www.netflix.com"].contains(url.host?.lowercased()) else { return nil }
+        var parts = url.path.split(separator: "/")
+        if parts.count == 3, parts[0].wholeMatch(of: /[a-zA-Z]{2}(-[a-zA-Z]{2})?/) != nil {
+            parts.removeFirst()
+        }
+        let kind: String
+        let identifier: String
+        if parts.count == 2, ["title", "watch"].contains(parts[0]) {
+            kind = String(parts[0])
+            identifier = String(parts[1])
+        } else if parts == ["browse"], let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "jbv" })?.value {
+            kind = "title"
+            identifier = value
+        } else { return nil }
+        guard identifier.wholeMatch(of: /[0-9]{1,16}/) != nil else { return nil }
+        return URL(string: "https://www.netflix.com/\(kind)/\(identifier)")
+    }
+
     public static func isPlayer(_ url: URL?) -> Bool {
         guard let url, allows(url), url.host == "www.netflix.com" else { return false }
         let parts = url.pathComponents
