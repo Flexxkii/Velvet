@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>iNetflix</title>
+  <defs>
+    <path id="tile" d="M398 100H626C730 100 785 104 830 130C857 145 879 167 894 194C920 239 924 294 924 398V626C924 730 920 785 894 830C879 857 857 879 830 894C785 920 730 924 626 924H398C294 924 239 920 194 894C167 879 145 857 130 830C104 785 100 730 100 626V398C100 294 104 239 130 194C145 167 167 145 194 130C239 104 294 100 398 100Z"/>
+    <linearGradient id="graphite" x2=".28" y2="1">
+      <stop stop-color="#2d2c30"/>
+      <stop offset=".52" stop-color="#17161a"/>
+      <stop offset="1" stop-color="#08080b"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fafafa" stop-opacity=".32"/>
+      <stop offset=".23" stop-color="#aaaaac" stop-opacity=".12"/>
+      <stop offset=".9" stop-color="#959598" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#88888a" stop-opacity=".21"/>
+    </linearGradient>
+    <filter id="shadow" x="-.1" y="-.1" width="1.2" height="1.2">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <path id="loop" fill-rule="evenodd" d="M308 286.83A62 62 0 0 1 401 233.14L791 458.31A62 62 0 0 1 791 565.69L401 790.86A62 62 0 0 1 308 737.17ZM430 390.76V633.24L640 512Z"/>
+    <path id="ribbon" d="M308 286.83A62 62 0 0 1 401 233.14L791 458.31C766 443.88 745 451.38 721 465.23L640 512L351 345.15C325 330.14 308 315 308 286.83Z"/>
+    <linearGradient id="top" gradientUnits="userSpaceOnUse" x1="347" y1="272" x2="708" y2="480">
+      <stop stop-color="#ff4925"/>
+      <stop offset=".25" stop-color="#ff2718"/>
+      <stop offset=".61" stop-color="#f30922"/>
+      <stop offset=".9" stop-color="#c3001c"/>
+      <stop offset="1" stop-color="#a50014"/>
+    </linearGradient>
+    <linearGradient id="lower" xlink:href="#top">
+      <stop stop-color="#ff2e1f"/>
+      <stop offset=".36" stop-color="#ff101e"/>
+      <stop offset=".8" stop-color="#da001e"/>
+      <stop offset="1" stop-color="#8f0019"/>
+    </linearGradient>
+    <linearGradient id="left" xlink:href="#top">
+      <stop stop-color="#d00425"/>
+      <stop offset=".4" stop-color="#ff112b"/>
+      <stop offset=".67" stop-color="#ed001d"/>
+      <stop offset=".92" stop-color="#b50017"/>
+      <stop offset="1" stop-color="#940012"/>
+    </linearGradient>
+    <linearGradient id="surface" gradientUnits="userSpaceOnUse" x1="525" y1="304" x2="464" y2="410">
+      <stop stop-color="#ffb28e" stop-opacity=".34"/>
+      <stop offset=".16" stop-color="#ff875a" stop-opacity=".16"/>
+      <stop offset=".49" stop-color="#ff5c3c" stop-opacity="0"/>
+      <stop offset=".96" stop-color="#660012" stop-opacity=".19"/>
+      <stop offset="1" stop-color="#ff8a75" stop-opacity=".26"/>
+    </linearGradient>
+    <linearGradient id="underlap" gradientUnits="userSpaceOnUse" x1="589" y1="424" x2="646" y2="523">
+      <stop stop-color="#45000e" stop-opacity="0"/>
+      <stop offset=".58" stop-color="#49000a" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#420009" stop-opacity=".94"/>
+    </linearGradient>
+    <linearGradient id="glint" xlink:href="#top">
+      <stop stop-color="#ffd9bc" stop-opacity=".49"/>
+      <stop offset=".45" stop-color="#ffaaa1" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#ff5b53" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="reflection" cx=".49" cy=".51" r=".48">
+      <stop stop-color="#cc1b1a" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#d51a16" stop-opacity="0"/>
+    </radialGradient>
+    <g id="lighting">
+      <use xlink:href="#ribbon" fill="url(#surface)"/>
+      <use xlink:href="#ribbon" fill="url(#underlap)"/>
+      <use xlink:href="#ribbon" fill="none" stroke="url(#glint)" stroke-width="2.2"/>
+    </g>
+  </defs>
+  <use xlink:href="#tile" transform="translate(0 10)" opacity=".29" filter="url(#shadow)"/>
+  <use xlink:href="#tile" fill="url(#graphite)"/>
+  <use xlink:href="#tile" fill="none" transform="translate(2 2) scale(.99609375)" stroke="url(#rim)" stroke-width="4"/>
+  <use xlink:href="#tile" fill="url(#reflection)"/>
+  <g transform="translate(-12 0)">
+    <use xlink:href="#loop" transform="translate(0 14)" opacity=".65" filter="url(#shadow)"/>
+    <use xlink:href="#loop" fill="#aa0017"/>
+    <use xlink:href="#ribbon" fill="url(#top)"/>
+    <use xlink:href="#ribbon" fill="url(#lower)" transform="rotate(120 500 512)"/>
+    <use xlink:href="#ribbon" fill="url(#left)" transform="rotate(240 500 512)"/>
+    <use xlink:href="#lighting"/>
+    <use xlink:href="#lighting" transform="rotate(120 500 512)" opacity=".72"/>
+    <use xlink:href="#lighting" transform="rotate(240 500 512)" opacity=".56"/>
+  </g>
+</svg>

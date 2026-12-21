@@ -33,6 +33,10 @@ struct PlaybackStatsTests {
         #expect(stats.codec == "av01.0.04M.08")
         #expect(stats.hdrSupported == false)
         #expect(stats.isPlaying == nil)
+        #expect(stats.renderingState == nil)
+        #expect(stats.frameRate == nil)
+        #expect(stats.totalFrames == nil)
+        #expect(stats.droppedFrames == nil)
         #expect(!stats.is4K)
         #expect(!stats.isDolbyVision)
     }
@@ -72,9 +76,27 @@ struct PlaybackStatsTests {
         #expect(!stats.is4K)
     }
 
+    @Test(arguments: ["Playing", "Paused", "Buffering", "Stopped", "Ended"])
+    func preservesRenderingState(_ state: String) throws {
+        let stats = try #require(PlaybackStats("Rendering state: \(state)"))
+        #expect(stats.renderingState == state)
+        #expect(stats.isPlaying == (state == "Playing"))
+    }
+
+    @Test func frameMeasurementsAreIndependent() throws {
+        let stats = try #require(PlaybackStats("Framerate: 24\r\nTotal Dropped Frames: 3"))
+        #expect(stats.frameRate == 24)
+        #expect(stats.droppedFrames == 3)
+        #expect(stats.totalFrames == nil)
+        #expect(stats.hdrSupported == nil)
+        #expect(!stats.is4K && !stats.isDolbyVision)
+    }
+
     @Test(arguments: [
         "", "Ultra HD 4K • Dolby Vision", "Buffering bitrate (a/v): 128 / 17680 (3840x2160)",
-        "Playing bitrate (a/v): unavailable", "Supported Video Track: Codec: video/mp4;codecs=dvhe.05.01"
+        "Playing bitrate (a/v): unavailable", "Supported Video Track: Codec: video/mp4;codecs=dvhe.05.01",
+        "Rendering state: Unknown", "Framerate: NaN", "Total Frames: -5", "Total Dropped Frames: 1.5",
+        "Total Frames: 999999999999999999999999999999", "Total Corrupted Frames: 0"
     ])
     func ignoresUnrecognizedText(_ text: String) {
         #expect(PlaybackStats(text) == nil)

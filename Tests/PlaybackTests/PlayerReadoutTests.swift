@@ -11,14 +11,28 @@ struct PlayerReadoutTests {
         config.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         let base = try #require(URL(string: "https://www.netflix.com" + route))
-        view.loadHTMLString("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">" + markup,
-                            baseURL: base)
+        let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-fixture'">"#
+        view.loadHTMLString(policy + markup, baseURL: base)
         let deadline = ContinuousClock.now + .seconds(5)
         while view.isLoading && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(!view.isLoading && view.url == base)
-        let value = try await view.evaluateJavaScript(PlayerReadout.script, in: nil, contentWorld: .defaultClient)
+        // Supply media properties on local fixtures in the same isolated world as the readout.
+        let script = """
+            for (const video of document.querySelectorAll('video[data-state]')) {
+                const state = video.dataset.state;
+                Object.defineProperties(video, {
+                    videoWidth: {value: 3840},
+                    videoHeight: {value: 2160},
+                    ended: {value: state === 'Ended'},
+                    paused: {value: state === 'Paused' || state === 'Ended'},
+                    readyState: {value: state === 'Playing' ? 3 : 2}
+                });
+            }
+            \(PlayerReadout.script)
+            """
+        let value = try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
         return try #require(value as? [String: String])
     }
 
@@ -32,18 +46,51 @@ struct PlayerReadoutTests {
             Buffering bitrate (a/v): 128 / 17680
             Video Track: Codec: video/mp4;codecs=dvhe.05.01 (hevc, dv, prk)
             HDR support: true (media-capabilities)
+            Framerate: 23.976
+            Total Frames: 1462
+            Total Dropped Frames: 0
+            Total Corrupted Frames: 0
+            Total Frames: 42 Unrelated text
             Unrelated text</textarea>
             """
         let data = try await read(sample)
         let report = try #require(data["report"])
         #expect(data.count == 1)
-        #expect(report.split(separator: "\n").count == 4)
+        #expect(report.split(separator: "\n").count == 7)
         #expect(!report.contains("Unrelated"))
         let stats = try #require(PlaybackStats(report))
         #expect(stats.isPlaying == true && stats.is4K && stats.isDolbyVision)
         #expect(stats.videoKbps == 11388)
+        #expect(stats.frameRate == 23.976)
+        #expect(stats.totalFrames == 1462)
+        #expect(stats.droppedFrames == 0)
         let signIn = try await read(sample, on: "/login")
         #expect(signIn.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["Playing", "Paused", "Ended", "Buffering"])
+    func videoMeasurements(_ state: String) async throws {
+        let data = try await read("<video data-state='\(state)'></video>")
+        #expect(data == ["dimensions": "3840 × 2160", "width": "3840", "height": "2160", "state": state])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func ignoresUnrelatedOrHiddenMedia() async throws {
+        let data = try await read("""
+            <style nonce="fixture">
+                .invisible { visibility: hidden }
+                .transparent { opacity: 0 }
+                .offscreen { position: absolute; left: -1000px }
+            </style>
+            <video hidden data-state="Playing"></video>
+            <video class="invisible" data-state="Playing"></video>
+            <div class="transparent"><video data-state="Playing"></video></div>
+            <video class="offscreen" data-state="Playing"></video>
+            <video></video>
+            <textarea>Framerate: 24</textarea>
+            """)
+        #expect(data.isEmpty)
+        let browse = try await read("<video data-state='Playing'></video>", on: "/browse")
+        #expect(browse.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1))) func codecWithoutDimensions() async throws {
