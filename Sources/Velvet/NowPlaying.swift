@@ -20,7 +20,7 @@ final class NowPlaying {
     private var session = 0
 
     init(output: any NowPlayingOutput = SystemNowPlayingOutput(), defaults: UserDefaults = .standard,
-         loadArtwork: @escaping @Sendable (URL) async -> CGImage? = NowPlayingArtwork.load) {
+         loadArtwork: @escaping @Sendable (URL) async -> CGImage? = { await ArtworkLoader.load($0) }) {
         self.output = output
         self.defaults = defaults
         self.loadArtwork = loadArtwork
