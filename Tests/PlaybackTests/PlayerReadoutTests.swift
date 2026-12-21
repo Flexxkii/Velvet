@@ -366,6 +366,45 @@ extension PlayerReadoutTests {
 }
 
 extension PlayerReadoutTests {
+    @Test(.timeLimit(.minutes(1))) func tenSecondSkipsRequireContinuousPlayableMedia() async throws {
+        let view = try await fixture("""
+            <video></video><button data-uia="control-back10">Back</button>
+            <button data-uia="control-forward10">Next</button>
+            """, on: "/watch/123")
+        func run(_ code: String) async throws -> [Int]? {
+            try await view.evaluateJavaScript(code + "; [v.currentTime, clicks]", in: nil,
+                                              contentWorld: .defaultClient) as? [Int]
+        }
+        func skip() async throws {
+            _ = try await view.callAsyncJavaScript(PlayerReadout.transport, arguments: [
+                "action": "forward", "interval": 10, "expectedPath": "/watch/123"
+            ], in: nil, contentWorld: .defaultClient)
+        }
+        _ = try await run("""
+            const v = document.querySelector('video');
+            let clicks = 0, end = 60;
+            const next = document.querySelector('button:last-child');
+            next.onclick = () => clicks++;
+            Object.defineProperties(v, {
+                videoWidth:{value:1920}, videoHeight:{value:1080}, duration:{value:120},
+                currentTime:{value:20,writable:true}, readyState:{value:4},
+                buffered:{value:{length:2,start:i=>i ? 29 : 0,end:i=>i ? 65 : end}},
+                seekable:{value:{length:1,start:()=>0,end:()=>120}}
+            });
+            \(PlayerReadout.shortcuts)
+            """)
+        try await skip()
+        #expect(try await run("") == [30, 0])
+        #expect(try await run("v.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))") == [20, 0])
+        _ = try await run("end = 24")
+        try await skip()
+        #expect(try await run("end = 60; next.disabled = true") == [20, 1])
+        try await skip()
+        #expect(try await run("next.disabled = false; next.setAttribute('role','dialog')") == [20, 1])
+        try await skip()
+        #expect(try await run("") == [20, 1])
+    }
+
     @Test(.timeLimit(.minutes(1))) func sceneSeeksVerifyThePlayerAndBuffer() async throws {
         let view = try await fixture("<video></video>", on: "/watch/123")
         _ = try await view.evaluateJavaScript("""
@@ -385,7 +424,14 @@ extension PlayerReadoutTests {
         #expect(try await !jump(15, path: "/watch/124"))
         #expect(try await !jump(20, duration: 200))
         #expect(try await !jump(110))
+        _ = try await view.evaluateJavaScript("""
+            let reveals = 0;
+            v.addEventListener('keydown', () => reveals++);
+            true
+            """, in: nil, contentWorld: .defaultClient)
         #expect(try await jump(2))
+        let reveals = try await view.evaluateJavaScript("reveals", in: nil, contentWorld: .defaultClient)
+        #expect(reveals as? Int == 0)
         let position = try await view.evaluateJavaScript("v.currentTime", in: nil, contentWorld: .defaultClient)
         #expect(position as? Int == 2)
     }
@@ -437,6 +483,67 @@ extension PlayerReadoutTests {
 }
 
 extension PlayerReadoutTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func newScrubSupersedesPendingTimelineReveal(returnToCurrent: Bool) async throws {
+        let view = try await fixture("""
+            <style nonce="fixture">div { height: 20px; width: 650px }</style>
+            <video></video><div role="slider" aria-label="Seek time scrubber" hidden></div>
+            """, on: "/watch/123")
+        let result = try await view.callAsyncJavaScript("""
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {
+                videoWidth:{value:1920}, videoHeight:{value:1080}, duration:{value:500},
+                currentTime:{value:10,writable:true}, buffered:{value:{length:1,start:()=>0,end:()=>100}}
+            });
+            const timeline = document.querySelector('[role=slider]');
+            let clicks = 0;
+            timeline.addEventListener('click', () => clicks++);
+            const seek = async seconds => {
+                \(PlayerReadout.sceneSeek)
+            };
+            const first = seek(300);
+            const cancel = async () => {
+                \(PlayerReadout.cancelSceneSeek)
+            };
+            const latest = returnToCurrent ? (await cancel(), true) : await seek(40);
+            timeline.hidden = false;
+            return [await first, String(latest), String(v.currentTime), String(clicks)];
+            """, arguments: ["length": 500, "expectedPath": "/watch/123", "returnToCurrent": returnToCurrent],
+            in: nil, contentWorld: .defaultClient)
+        #expect(result as? [String] == ["interrupted", "true", returnToCurrent ? "10" : "40", "0"])
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func pausedShortRewindAvoidsLandingOnTheTimelineThumb(hidden: Bool) async throws {
+        let view = try await fixture("""
+            <style nonce="fixture">div { height: 20px; width: 650px }</style>
+            <video></video><button data-uia="control-back10">Back</button>
+            <div role="slider" aria-label="Seek time scrubber"></div>
+            """, on: "/watch/123")
+        let result = try await view.callAsyncJavaScript("""
+            const v = document.querySelector('video');
+            let steps = 0;
+            Object.defineProperties(v, {
+                videoWidth:{value:1920}, videoHeight:{value:1080}, duration:{value:3000},
+                currentTime:{value:100,writable:true},
+                buffered:{value:{length:1,start:()=>v.currentTime,end:()=>160}}
+            });
+            \(PlayerReadout.shortcuts);
+            const back = document.querySelector('button');
+            back.hidden = hidden;
+            const move = () => { steps++; v.currentTime -= 10 };
+            back.onclick = move;
+            document.addEventListener('keydown', e => { if (hidden && e.key === 'ArrowLeft') move() });
+            const run = async () => {
+                \(PlayerReadout.sceneSeek)
+            };
+            await run();
+            return [steps, v.currentTime];
+            """, arguments: ["seconds": 81, "length": 3000, "expectedPath": "/watch/123", "scrub": true, "hidden": hidden],
+            in: nil, contentWorld: .defaultClient)
+        #expect(result as? [Int] == [2, 81])
+    }
+
     @Test(.timeLimit(.minutes(1))) func sceneRevealsTimelineForUnbufferedJump() async throws {
         let view = try await fixture("""
             <style nonce="fixture">div { height: 20px; width: 650px }</style>

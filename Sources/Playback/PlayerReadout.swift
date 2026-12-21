@@ -147,13 +147,41 @@ package enum PlayerReadout {
         };
         """#
 
+    // Require a second of buffered media on each side of the destination.
+    // A gap or a buffer edge needs Netflix's normal segment selection.
+    private static let bufferedSkip = #"""
+        if ((action === 'forward' || action === 'backward') && video && !blocked &&
+            location.pathname === expectedPath && !video.ended && Number.isFinite(video.duration) &&
+            video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+            const forward = action === 'forward';
+            const skip = skipButton(forward);
+            if (skip?.closest(':disabled,[disabled],[aria-disabled="true"],[inert]')) return false;
+            const from = video.currentTime;
+            const to = from + (forward ? 10 : -10);
+            const covers = (ranges, margin) => {
+                for (let i = 0; i < ranges.length; ++i) {
+                    if (ranges.start(i) <= Math.min(from, to - margin) &&
+                        ranges.end(i) > Math.max(from, to + margin)) return true;
+                }
+                return false;
+            };
+            if (to >= 1 && to + 1 < video.duration && covers(video.buffered, 1) && covers(video.seekable, 0)) {
+                video.currentTime = to;
+                return true;
+            }
+        }
+        """#
+
     package static let transport = #"""
         \#(player)
+        if ((action === 'backward' || action === 'forward') && location.pathname === expectedPath)
+            video?.velvetSceneSeek?.abort();
         if ((action === 'backward' || action === 'forward') &&
             typeof interval === 'number' && [5,15,30].includes(interval)) {
             \#(relativeSeek)
             return await seekRelative(action === 'forward' ? interval : -interval);
         }
+        \#(bufferedSkip)
         \#(perform)
         """#
 
@@ -196,6 +224,7 @@ package enum PlayerReadout {
                     if (action === 'backward' || action === 'forward') {
                         const skip = skipButton(action === 'forward');
                         if (!skip || !visible(skip)) return; // Route the actual arrow key to Netflix when controls fade.
+                        if (event.isTrusted) video.velvetSceneSeek?.abort();
                     }
                     if (action === 'fullscreen') {
                         const button = document.querySelector('[data-uia^="control-fullscreen"]');
@@ -208,6 +237,7 @@ package enum PlayerReadout {
                     event.preventDefault();
                     event.stopImmediatePropagation();
                     if (event.repeat && (action === 'toggle' || action === 'mute')) return;
+                    \#(bufferedSkip)
                     \#(perform)
                 };
                 run().catch(() => {});

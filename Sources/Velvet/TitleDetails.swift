@@ -240,12 +240,19 @@ struct TitleDetails: View {
                 details = result
                 browser.search.annotate(request.item, details: result)
                 browser.homeState.storePreview(result, request: request)
+                // Still verify a stable listing before Play, but avoid waiting
+                // for optional artwork and descriptions on an explicit request.
+                let playable = request.play && season == nil && result.canPlay && !result.watchPath.isEmpty
                 if previous == text {
                     rememberSeason(result)
-                    if result.canPlay && (!result.description.isEmpty || !result.episodes.isEmpty) { return }
+                    if playable || (result.canPlay && (!result.description.isEmpty || !result.episodes.isEmpty)) { return }
                     if attempt >= 5 && !result.episodes.isEmpty { break }
                 }
                 previous = text
+                if playable {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    continue
+                }
             }
             try? await Task.sleep(for: .milliseconds(230))
         }
