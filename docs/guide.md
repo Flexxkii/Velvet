@@ -150,7 +150,7 @@ Change six playback and privacy shortcuts in **Settings → Interface**. The edi
 | ⌘I | Open or close Playback Information during a title |
 | ⌘, | Open Settings |
 
-The toolbar has a full-screen window button. Netflix's own player also supports full-screen video. Exit the video’s full-screen view to access the window toolbar.
+Click the green window button to enter or exit macOS full screen. Netflix’s player also supports full-screen video. Exit the video’s full-screen view to access the window toolbar.
 
 ## Checking stream quality
 
