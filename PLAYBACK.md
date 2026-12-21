@@ -1,5 +1,28 @@
 # Netflix playback test
 
+## iNetflix 0.3.0
+
+**Verified 3840 × 2160 Dolby Vision in immersive playback** on 21 December 2026 on the Apple M5 Pro Mac running macOS 27.3 with its built-in Liquid Retina XDR display. The signed-in WebKit session played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) with the default user agent. Each sample below uses Netflix’s playing bitrate during active playback.
+
+| Window state | Position (s) | Stream dimensions | Video (kbps) | Codec | Frames | Dropped |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| Returned from Netflix full screen | 322.488 | 1920 × 1080 | 860 | dvhe.05.01 | 418 | 2 |
+| Playback Information open | 327.501 | 3840 × 2160 | 1,645 | dvhe.05.01 | 512 | 2 |
+| Immersive, quality badge disabled | 334.571 | 3840 × 2160 | 3,205 | dvhe.05.01 | 693 | 2 |
+| Final build, immersive with Keep on Top | 385.488 | 3840 × 2160 | 17,680 | dvhe.05.01 | 97 | 0 |
+| Final build, Playback Information open | 389.439 | 3840 × 2160 | 17,680 | dvhe.05.01 | 192 | 0 |
+| Final build, immersive with normal settings | 393.451 | 3840 × 2160 | 17,680 | dvhe.05.01 | 280 | 0 |
+
+The first three samples came from a run that included a pause and resume in Netflix full screen. After returning to the app window, the information panel and Netflix agreed on the codec, resolution, 23.976 fps and HDR support. The two dropped frames were already present at the first sample. Netflix reported zero corrupted frames. Stream data identifies the encoded video. Panel brightness and HDR tone mapping were not measured.
+
+The final build needed one reload (⌘R) when the test episode stayed paused at startup. Netflix initially showed zero total frames despite an advancing playback position. The last three samples were taken once the counter began advancing. At 389.439 seconds the native panel matched Netflix at 17.68 Mbps with zero dropped frames out of 192. With the panel and toolbar hidden the count advanced to 280, still with zero dropped or corrupted frames. I paused at 06:34, restored audio, dark appearance and the quality badge, closed diagnostics and returned to Home.
+
+**Navigation and controls.** Live checks covered Home, Films, genre filters, search, the collapsed sidebar fallback, light and dark appearances, an immersive mode toggle, pause, top-edge interaction, and ⌘I from hidden controls. The sharing indicator occupied the window button area during manual review. A separate AppKit test checked all three standard buttons through a hide and restore cycle.
+
+All 23 release tests passed, including isolated WebKit fixtures, the state-only video readout, window restoration and cancellation. The signed app targets macOS 14 and links against SDK 27.3. Only macOS 27.3 was exercised live.
+
+Codex integrated and tested the release. The sidebar agent refined the native controls, the playback agent added catalogue fixtures, and the independent reviewer identified the WebKit full-screen window transition and toolbar hover cases addressed in this build.
+
 ## iNetflix 0.2.0
 
 **Verified 3840 × 2160 Dolby Vision** on 21 December 2026 with macOS 27.3, the Apple M5 Pro and the built-in Liquid Retina XDR display. The app used Netflix’s own player with no user-agent changes. These measurements came from [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) during active playback in a window.

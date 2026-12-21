@@ -32,15 +32,35 @@ private struct CinemaWindow: View {
     @ObservedObject var controls: WindowControls
     @AppStorage("autoHideSidebar") private var autoHideSidebar = true
     @AppStorage("showQuality") private var showQuality = true
+    @AppStorage("immersivePlayback") private var immersivePlayback = true
+    @State private var reading = Reading()
+    @StateObject private var immersion = ImmersivePlayback()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var sidebarVisible: Bool { controls.columns != .detailOnly }
+    private var canImmerse: Bool {
+        immersivePlayback && browser.canShowInfo && !browser.loading && !sidebarVisible
+            && !controls.showingInfo && reading.playingVideo
+    }
+
+    private struct Monitor: Equatable {
+        let url: URL?
+        let details: Bool
+    }
+
+    private var monitor: Monitor {
+        let details = showQuality || controls.showingInfo
+        let needed = details || (immersivePlayback && !sidebarVisible)
+        return Monitor(url: browser.canShowInfo && needed ? browser.url : nil, details: details)
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $controls.columns) {
             Sidebar(browser: browser, controls: controls)
-                .navigationSplitViewColumnWidth(min: 198, ideal: 218, max: 285)
+                .navigationSplitViewColumnWidth(min: 212, ideal: 232, max: 285)
         } detail: {
             PlayerView(browser: browser, search: controls.focusSearch)
-                .background(.black)
+                .background(.black, ignoresSafeAreaEdges: [])
                 .overlay {
                     if let failure = browser.failure {
                         ContentUnavailableView {
@@ -64,11 +84,36 @@ private struct CinemaWindow: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .navigationTitle(browser.title)
+                .ignoresSafeArea(.container, edges: immersion.hidden ? .top : [])
+                .navigationTitle(immersion.hidden ? "" : browser.title)
+                .toolbar(immersion.hidden ? .hidden : .visible, for: .windowToolbar)
                 .toolbar { navigationToolbar }
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 760, minHeight: 450)
+        .onChange(of: sidebarVisible, initial: true) {
+            browser.updateCatalogue(sidebarVisible: sidebarVisible)
+        }
+        .onChange(of: browser.url) {
+            browser.updateCatalogue(sidebarVisible: sidebarVisible)
+        }
+        .task(id: monitor) { [monitor] in
+            reading = Reading()
+            guard monitor.url != nil else { return }
+            let script = PlayerReadout.script(includeDiagnostics: monitor.details)
+            while !Task.isCancelled {
+                let info = try? await browser.webView.evaluateJavaScript(
+                    script, in: nil, contentWorld: .defaultClient) as? [String: String]
+                guard !Task.isCancelled else { return }
+                let update = Reading(info ?? [:])
+                if update != reading { reading = update }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .onChange(of: canImmerse, initial: true) {
+            immersion.setActive(canImmerse, window: browser.webView.window)
+        }
+        .onDisappear { immersion.stop() }
         .onChange(of: browser.isPlayer) { _, active in
             withAnimation(reduceMotion ? nil : .default) {
                 controls.playerChanged(active: active, hideSidebar: autoHideSidebar)
@@ -93,14 +138,14 @@ private struct CinemaWindow: View {
 
         if browser.canShowInfo, let url = browser.url {
             ToolbarItem {
-                QualityButton(webView: browser.webView, showQuality: showQuality,
+                QualityButton(reading: reading, showQuality: showQuality,
                               showingInfo: $controls.showingInfo)
                     .id(url)
             }
         }
 
         ToolbarItemGroup {
-            if controls.columns == .detailOnly {
+            if !sidebarVisible && browser.isPlayer {
                 Button("Home", systemImage: "house") { browser.open(.home) }.help("Home (⌘1)")
                 Button("Search Netflix", systemImage: "magnifyingglass", action: controls.focusSearch)
                     .help("Search Netflix (⌘F)")
