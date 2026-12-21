@@ -125,7 +125,8 @@ private struct CinemaWindow: View {
     private var monitor: PlaybackSession.Monitor {
         .init(path: browser.requestedPath,
               document: browser.document, failed: browser.failedPlayer, details: showQuality || menuVisibility != .off || showQualityOverlay || cinemaPointerInfo || controls.showingInfo || controls.miniPlayer,
-              nowPlaying: nowPlaying && !recent.privateViewing, remember: rememberTitles && !recent.privateViewing)
+              nowPlaying: nowPlaying && !recent.privateViewing, remember: rememberTitles && !recent.privateViewing,
+              seekRevision: browser.seekRevision)
     }
 
     private var page: WatchHistory.Page {

@@ -53,6 +53,92 @@ struct CatalogueChromeTests {
         return try #require(result as? [String])
     }
 
+    private func follow(_ view: WKWebView, source: String = Catalogue.home.url.absoluteString,
+                        destination: String = Catalogue.popular.url.absoluteString) async throws -> Bool {
+        let value = try await view.callAsyncJavaScript(CatalogueChrome.followLink,
+            arguments: ["source": source, "destination": destination], in: nil, contentWorld: .defaultClient)
+        return try #require(value as? Bool)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func followsNetflixNavigationAndRestoresChrome(legacy: Bool) async throws {
+        let view = try await fixture(Catalogue.home.url.absoluteString)
+        let setup = """
+            const nav = document.querySelector('nav');
+            const links = document.getElementById('links');
+            if (\(legacy)) {
+                nav.removeAttribute('data-uia');
+                nav.className = 'main-header';
+                links.className = 'navigation-tab';
+            }
+            links.innerHTML = '<a href="/latest"><span>New</span></a>';
+            document.querySelector('main').innerHTML = '<a href="/latest">Unrelated</a>';
+            document.addEventListener('click', event => {
+                event.preventDefault();
+                if (links.contains(event.target)) history.pushState({}, '', event.target.closest('a').href);
+            });
+            """
+        let before = try await visible(view, after: setup + CatalogueChrome.script(sidebarVisible: true))
+        #expect(before.contains("links") == legacy)
+        #expect(try await follow(view))
+        let location = try await view.evaluateJavaScript("location.href", in: nil, contentWorld: .defaultClient)
+        #expect(location as? String == Catalogue.popular.url.absoluteString)
+        #expect(try await visible(view) == before)
+        #expect(try await follow(view, destination: Catalogue.series.url.absoluteString) == false)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func rejectsMissingAmbiguousOrUnavailableLinks() async throws {
+        let view = try await fixture(Catalogue.home.url.absoluteString)
+        let setup = """
+            window.clicks = 0;
+            document.addEventListener('click', event => { event.preventDefault(); window.clicks++; });
+            document.querySelector('main').innerHTML = '<a href="/latest">Unrelated</a>';
+            """
+        let hide = CatalogueChrome.script(sidebarVisible: true)
+        _ = try await visible(view, after: setup + hide)
+        let link = #"<a href="/latest">New</a>"#
+        for html in [
+            "", link + link, "<div inert>\(link)</div>", "<div aria-disabled=true>\(link)</div>",
+            "<div style='visibility:hidden'>\(link)</div>", "<div style='opacity:0'>\(link)</div>",
+            "<a href='/latest' target='_blank'>New</a>", "<a href='/latest' download>New</a>",
+            "<a href='/latest' disabled>New</a>", "<a href='/latest' style='pointer-events:none'>New</a>",
+            "<a href='https://other.example/latest'>New</a>", "<a href='/latest?jbv=1'>New</a>"
+        ] {
+            _ = try await view.callAsyncJavaScript("document.getElementById('links').innerHTML = html;",
+                arguments: ["html": html], in: nil, contentWorld: .defaultClient)
+            #expect(try await follow(view) == false, "Unexpected click for \(html)")
+            #expect(try await visible(view) == retained)
+        }
+        let clicks = try await view.evaluateJavaScript("window.clicks", in: nil, contentWorld: .defaultClient)
+        #expect(clicks as? Int == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func requiresCurrentCatalogueAndNoBlockingPrompt() async throws {
+        let view = try await fixture(Catalogue.home.url.absoluteString)
+        let setup = """
+            document.addEventListener('click', event => event.preventDefault());
+            document.getElementById('links').innerHTML = '<a href="/latest">New</a>';
+            """
+        _ = try await visible(view, after: setup)
+        #expect(try await follow(view, source: Catalogue.films.url.absoluteString) == false)
+        for route in ["/browse", "/watch/1", "/latest?jbv=12", "/logout", "/latest#other"] {
+            let url = "https://www.netflix.com" + route
+            _ = try await view.callAsyncJavaScript("document.querySelector('nav a').href = url;",
+                arguments: ["url": url], in: nil, contentWorld: .defaultClient)
+            #expect(try await follow(view, destination: url) == false)
+        }
+        _ = try await visible(view, after: "document.querySelector('nav a').href = '/latest'")
+        #expect(try await follow(view))
+        for prompt in ["<div role=dialog>Choose</div>", "<div class=profiles-gate-container>Profiles</div>",
+                       "<input type=password>"] {
+            _ = try await view.callAsyncJavaScript("document.querySelector('main').innerHTML = prompt;",
+                arguments: ["prompt": prompt], in: nil, contentWorld: .defaultClient)
+            #expect(try await follow(view) == false)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [
         "/browse", "/browse/genre/83", "/search?q=foo", "/latest", "/games", "/title/123"
     ])
