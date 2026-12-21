@@ -1,9 +1,40 @@
 import SwiftUI
 
+enum CinemaSurround: String, CaseIterable {
+    case off = "Off"
+    case dim = "Dim"
+    case black = "Black"
+}
+
+enum CinemaPreset: String, CaseIterable {
+    case desk = "Desk"
+    case movie = "Movie"
+    case defaults = "Use Defaults"
+
+    var exit: CinemaExit? {
+        switch self {
+        case .desk: .leavingPlayer
+        case .movie: .titleEnds
+        case .defaults: nil
+        }
+    }
+
+    var delay: Double {
+        switch self {
+        case .desk: 6
+        case .movie: 2.5
+        case .defaults: 0
+        }
+    }
+
+    var surround: CinemaSurround { self == .movie ? .black : .off }
+}
+
 struct CinemaProfile {
     let exit: CinemaExit?
     let delay: Double?
-    let dim: Bool
+    let surround: CinemaSurround
+    var dim: Bool { surround != .off }
 
     static func key(_ field: String, _ id: String) -> String { "cinema_\(id)_\(field)" }
 
@@ -11,13 +42,15 @@ struct CinemaProfile {
         guard let id = screenID, !id.isEmpty else {
             exit = nil
             delay = nil
-            dim = false
+            surround = .off
             return
         }
         exit = defaults.string(forKey: Self.key("exit", id)).flatMap(CinemaExit.init)
         let interval = defaults.double(forKey: Self.key("delay", id))
         delay = (1...10).contains(interval) ? interval : nil
-        dim = defaults.bool(forKey: Self.key("dim", id))
+        // v0.8 stored a Boolean. Keep the existing choice until the first edit.
+        surround = defaults.string(forKey: Self.key("surround", id)).flatMap(CinemaSurround.init)
+            ?? (defaults.bool(forKey: Self.key("dim", id)) ? .dim : .off)
     }
 }
 
@@ -36,17 +69,35 @@ struct CinemaDisplaySettings: View {
     let screen: CinemaDisplay
     @AppStorage private var exit: String
     @AppStorage private var delay: Double
-    @AppStorage private var dim: Bool
+    @AppStorage private var surround: CinemaSurround
 
     init(screen: CinemaDisplay) {
         self.screen = screen
         _exit = AppStorage(wrappedValue: "", CinemaProfile.key("exit", screen.id))
         _delay = AppStorage(wrappedValue: 0.0, CinemaProfile.key("delay", screen.id))
-        _dim = AppStorage(wrappedValue: false, CinemaProfile.key("dim", screen.id))
+        _surround = AppStorage(wrappedValue: CinemaProfile(screenID: screen.id).surround,
+                               CinemaProfile.key("surround", screen.id))
     }
 
     var body: some View {
         LabeledContent("HDR headroom", value: screen.headroom.summary)
+        LabeledContent("Playback preset") {
+            Menu {
+                ForEach(CinemaPreset.allCases, id: \.self) { preset in
+                    Button(preset.rawValue) {
+                        exit = preset.exit?.rawValue ?? ""
+                        delay = preset.delay
+                        surround = preset.surround
+                    }
+                }
+            } label: {
+                let active = CinemaPreset.allCases.first {
+                    ($0.exit?.rawValue ?? "") == exit && $0.delay == delay && $0.surround == surround
+                }
+                Text(active?.rawValue ?? "Custom")
+            }
+            .fixedSize()
+        }
         Picker("Exit full screen", selection: $exit) {
             Text("Use Cinema Mode default").tag("")
             ForEach(CinemaExit.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
@@ -57,6 +108,9 @@ struct CinemaDisplaySettings: View {
                 Text(seconds == 1 ? "1 second" : "\(seconds.formatted()) seconds").tag(seconds)
             }
         }
-        Toggle("Dim other displays during full-screen playback", isOn: $dim)
+        Picker("Other displays", selection: $surround) {
+            ForEach(CinemaSurround.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
     }
 }

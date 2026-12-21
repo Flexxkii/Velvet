@@ -76,12 +76,14 @@ enum QualityRange: Int, CaseIterable {
 /// Sixty equal time bins. Missing data stays absent. Use the lowest width
 /// and bitrate, any rebuffer and the highest one-poll drop count per bin.
 struct QualityTrend {
+    let range: QualityRange
     private(set) var widths = [Int?](repeating: nil, count: 60)
     private(set) var bitrates = [Int?](repeating: nil, count: 60)
     private(set) var buffering = [Int?](repeating: nil, count: 60)
     private(set) var drops = [Int?](repeating: nil, count: 60)
 
     init(_ samples: [QualityHistory.Sample], range: QualityRange) {
+        self.range = range
         guard let now = samples.last?.time else { return }
         let step = Double(range.rawValue)
         for sample in samples.reversed() {
@@ -93,5 +95,22 @@ struct QualityTrend {
             if let stall = sample.rebuffering { buffering[i] = stall ? 1 : (buffering[i] ?? 0) }
             if let dropped = sample.droppedFrames { drops[i] = max(dropped, drops[i] ?? dropped) }
         }
+    }
+
+    static func index(at x: Double, width: Double) -> Int? {
+        guard width.isFinite, width > 0, x.isFinite else { return nil }
+        return min(59, Int(min(1, max(0, x / width)) * 60))
+    }
+
+    func intervalLabel(at index: Int) -> String {
+        let duration = range.rawValue
+        let lower = (59 - index) * duration
+        return "\(lower)–\(lower + duration) s ago"
+    }
+
+    static func value(_ sample: Int?, unit: String?) -> String {
+        guard let sample else { return "No data" }
+        guard let unit else { return sample == 1 ? "Yes" : "No" }
+        return "\(sample.formatted()) \(unit)"
     }
 }

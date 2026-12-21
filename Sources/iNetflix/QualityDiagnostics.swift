@@ -22,6 +22,25 @@ enum QualityWindow: String, Equatable {
 /// Keep only typed measurements in events. The transient position is used
 /// exclusively to spot a seek that began and ended between polls.
 struct QualityDiagnostics: Equatable {
+    /// Resolution evidence and codec evidence can cover different parts of
+    /// the session. A change between two polls has no known transition time.
+    struct Share: Equatable {
+        private(set) var confirmed: TimeInterval = 0
+        private(set) var measured: TimeInterval = 0
+        private(set) var unknown: TimeInterval = 0
+
+        var fraction: Double? { measured > 0 ? confirmed / measured : nil }
+        var percent: String {
+            fraction?.formatted(.percent.precision(.fractionLength(0...1))) ?? "Unknown"
+        }
+
+        mutating func add(_ seconds: TimeInterval, from start: Bool?, to end: Bool?) {
+            guard let start, start == end else { unknown += seconds; return }
+            measured += seconds
+            if start { confirmed += seconds }
+        }
+    }
+
     struct FrameTotals: Equatable {
         private(set) var dropped = 0
         private(set) var total = 0
@@ -47,6 +66,7 @@ struct QualityDiagnostics: Equatable {
         let quality: String
         let playing: Bool
         let seeking: Bool
+        let seekSequence: UInt64?
         let position: Double?
         let rate: Double
         let frames: FrameCounts?
@@ -58,6 +78,7 @@ struct QualityDiagnostics: Equatable {
             quality = reading.overlayQuality ?? "Unavailable"
             self.playing = playing
             seeking = reading.seeking
+            seekSequence = reading.seekSequence
             position = reading.position
             rate = reading.rate ?? 1
             frames = reading.frames
@@ -67,6 +88,7 @@ struct QualityDiagnostics: Equatable {
 
         func seek(since previous: Poll, seconds: TimeInterval) -> Bool {
             if seeking || previous.seeking { return true }
+            if let seekSequence, let initial = previous.seekSequence, seekSequence > initial { return true }
             guard previous.playing, playing, let start = previous.position, let position else { return false }
             let maximum = seconds * max(previous.rate, rate) + 2
             return position < start - 1 || position - start > maximum
@@ -79,8 +101,10 @@ struct QualityDiagnostics: Equatable {
     private var sequence = 0
     private(set) var playbackFrames = FrameTotals()
     private(set) var seekFrames = FrameTotals()
-    private(set) var fourKSeconds: TimeInterval?
-    private(set) var dolbySeconds: TimeInterval?
+    private(set) var fourK = Share()
+    private(set) var dolby = Share()
+    var fourKSeconds: TimeInterval? { fourK.measured > 0 ? fourK.confirmed : nil }
+    var dolbySeconds: TimeInterval? { dolby.measured > 0 ? dolby.confirmed : nil }
     private(set) var bitrateChanges = 0
     private(set) var changes: [Event] = []
     private(set) var transitions: [Event] = []
@@ -110,14 +134,11 @@ struct QualityDiagnostics: Equatable {
         let seek = interval.map { poll.seek(since: previous, seconds: $0) } ?? false
         let active = poll.playing && previous.playing
         var drops: Int?
-        if let interval, interval > 0 {
+        let counterReset = (poll.seekSequence ?? 0) < (previous.seekSequence ?? 0)
+        if let interval, interval > 0, !counterReset {
             if active && !seek {
-                if let start = previous.uhd, let end = poll.uhd, start == end {
-                    fourKSeconds = (fourKSeconds ?? 0) + (end ? interval : 0)
-                }
-                if let start = previous.dolbyVision, let end = poll.dolbyVision, start == end {
-                    dolbySeconds = (dolbySeconds ?? 0) + (end ? interval : 0)
-                }
+                fourK.add(interval, from: previous.uhd, to: poll.uhd)
+                dolby.add(interval, from: previous.dolbyVision, to: poll.dolbyVision)
             }
             if active || seek, let before = previous.frames, let after = poll.frames,
                before.source == after.source, after.total > before.total {
@@ -146,6 +167,6 @@ struct QualityDiagnostics: Equatable {
         changes.append(Event(id: sequence, name: name, detail: detail))
     }
 
-    static let durationHelp = "Format times count consecutive playing samples with matching evidence. Pauses, seeks and gaps leave time uncounted. Missing codecs prevent format confirmation."
-    static let frameHelp = "Frame totals need matching counters on consecutive polls. Seek intervals include player-reported seeks and large timeline jumps. Brief seeks can go undetected."
+    static let durationHelp = "Each percentage divides confirmed seconds by measured seconds for that format. Missing or changing evidence counts as unknown. Pauses, seeks and gaps are excluded."
+    static let frameHelp = "Frame totals require consecutive readings from the same counter. Seek drops include player seek events and large timeline jumps between polls."
 }

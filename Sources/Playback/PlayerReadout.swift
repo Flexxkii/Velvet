@@ -228,10 +228,18 @@ package enum PlayerReadout {
             }
             if (\#(includeSession)) {
                 if (video) {
+                    // Track short seeks between polls in the isolated world.
+                    // The counter and its listener live only as long as this video.
+                    if (video.iNetflixSeekSequence === undefined) {
+                        video.iNetflixSeekSequence = 0;
+                        video.addEventListener('seeking', () => { video.iNetflixSeekSequence++; });
+                    }
+                    result.seekSequence = String(video.iNetflixSeekSequence);
                     result.position = String(video.currentTime);
                     if (Number.isFinite(video.duration)) result.duration = String(video.duration);
                     result.rate = String(video.playbackRate);
                     result.volume = String(video.muted ? 0 : Math.round(video.volume * 100));
+                    result.muted = video.muted || video.volume === 0 ? '1' : '0';
                     result.width = String(video.videoWidth);
                     result.height = String(video.videoHeight);
                     const quality = video.getVideoPlaybackQuality?.();
@@ -251,6 +259,12 @@ package enum PlayerReadout {
                 if (blocked) result.blocked = '1';
                 else if (pending || !document.querySelector('[data-uia^="control-play-pause"], [data-uia="controls-standard"]'))
                     result.startupPending = '1';
+                // A visible unfamiliar interface is not an empty player.
+                // Never inspect button text or activate unknown controls.
+                if (!blocked && !video && !pending && document.readyState === 'complete' &&
+                    !document.querySelector('[data-uia^="control-"], [data-uia="controls-standard"]') &&
+                    [...document.querySelectorAll('button,[role="button"],iframe')].some(visible))
+                    result.unknownLayout = '1';
 
                 const label = document.querySelector('[data-uia="video-title"]');
                 const parts = label ? [...label.children].map(c => c.textContent.trim()).filter(Boolean) : [];

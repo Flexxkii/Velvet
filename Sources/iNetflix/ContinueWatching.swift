@@ -32,6 +32,14 @@ struct RecentTitle: Equatable, Codable, Identifiable {
     let name: String
     let point: ResumePoint
     var completed: Bool? = nil
+    var seasonInfo: SeasonProgress?
+    var hiddenFromResume: Bool?
+    var series: String {
+        if seasonInfo != nil || SavedTitle(self).isEpisode, let prefix = name.components(separatedBy: " · ").first, !prefix.isEmpty {
+            return "series/" + prefix.lowercased()
+        }
+        return id
+    }
     var artwork: URL? = nil
     var id: String { point.path }
     var url: URL { Catalogue.home.url.deletingLastPathComponent().appending(path: point.path) }
@@ -65,6 +73,19 @@ final class WatchHistory: ObservableObject {
     @Published private(set) var bookmarks: [SceneBookmark] = []
     @Published private(set) var personal = PersonalLibrary()
     @Published private(set) var privateViewing = false
+    @Published private(set) var privacy = ProfilePrivacy()
+    private static let privacyKey = "profilePrivacy.v1"
+    private var lastProfile: String?
+
+    func setPrivacy(_ key: WritableKeyPath<ProfilePrivacy, Bool>, value: Bool) {
+        guard let profileKey else { return }
+        privacy[keyPath: key] = value
+        var records: [String: [ProfilePrivacy]] = read(Self.privacyKey)
+        records[profileKey] = [privacy]
+        write(records, key: Self.privacyKey)
+        if !privacy.saveSearches { clearProfileSearches() }
+        if key == \.startPrivate && value { setPrivate(true) }
+    }
     @Published private(set) var searches: [String] = []
     @Published private(set) var removedFromQueue: SavedTitle?
     private var removedIndex = 0
@@ -72,8 +93,32 @@ final class WatchHistory: ObservableObject {
     @Published private(set) var libraryRevision = 0
     @Published private(set) var profileKey: String?
     var recognized: Bool { profileKey != nil }
-    var unfinished: [RecentTitle] { titles.filter { $0.completed != true } }
-    var recent: RecentTitle? { titles.first { $0.completed != true } }
+    private var latestEpisodes: [RecentTitle] {
+        var seen = Set<String>()
+        return titles.filter { seen.insert($0.series).inserted && $0.hiddenFromResume != true }
+    }
+    var unfinished: [RecentTitle] { latestEpisodes.filter { $0.completed != true } }
+    var recent: RecentTitle? { unfinished.first }
+    var suggestions: [SavedTitle] {
+        latestEpisodes.compactMap { title in
+            guard title.completed == true, let next = title.seasonInfo?.next,
+                  !titles.contains(where: { $0.id == next.id }) else { return nil }
+            return next
+        }
+    }
+
+    func hideFromResume(_ title: RecentTitle, hidden: Bool = true) {
+        guard let index = titles.firstIndex(where: { $0.id == title.id }) else { return }
+        titles[index].hiddenFromResume = hidden ? true : nil
+        save(force: true)
+    }
+
+    func rememberSeason(_ info: SeasonProgress, path: String) {
+        guard !privateViewing, info.valid, let index = titles.firstIndex(where: { $0.id == path }),
+              titles[index].seasonInfo != info else { return }
+        titles[index].seasonInfo = info
+        save(force: true)
+    }
     private var lastCatalogue: Int?
     private var verifiedName: String?
     private var launchPending = true
@@ -122,9 +167,14 @@ final class WatchHistory: ObservableObject {
         bookmarks = []
         personal = PersonalLibrary()
         hasBackup = false
+        privacy = ProfilePrivacy()
         guard let key else { return }
+        let preferences: [String: [ProfilePrivacy]] = read(Self.privacyKey)
+        privacy = preferences[key]?.first ?? ProfilePrivacy()
+        if lastProfile != key && privacy.startPrivate { setPrivate(true) }
+        lastProfile = key
         let previous: [String: [String]] = read(Self.searchKey)
-        searches = previous[key] ?? []
+        searches = privacy.saveSearches ? previous[key] ?? [] : []
         let libraries: [String: [PersonalLibrary]] = read(Self.personalKey)
         personal = libraries[key]?.first ?? PersonalLibrary()
         let backups: [String: [LibraryArchive]] = read(Self.backupKey)
@@ -145,7 +195,7 @@ final class WatchHistory: ObservableObject {
 
     func recordSearch(_ raw: String) {
         let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard recognized, !privateViewing, !term.isEmpty, term.count <= 200,
+        guard recognized, privacy.saveSearches, !privateViewing, !term.isEmpty, term.count <= 200,
               defaults.object(forKey: "rememberSearches") as? Bool ?? true else { return }
         updateSearches([term] + searches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }.prefix(9))
     }
@@ -191,6 +241,9 @@ final class WatchHistory: ObservableObject {
         removedFromQueue = nil
         bookmarks = []
         personal = PersonalLibrary()
+        privacy = ProfilePrivacy()
+        lastProfile = nil
+        defaults.removeObject(forKey: Self.privacyKey)
         defaults.removeObject(forKey: Self.bookmarkKey)
         defaults.removeObject(forKey: Self.personalKey)
         let prefixes = [LanguageChoice.audioKey(""), LanguageChoice.subtitleKey("")]
@@ -330,6 +383,7 @@ final class WatchHistory: ObservableObject {
               let point = ResumePoint(path: path, position: sample.position, duration: sample.duration),
               point.position >= 1, let title, !title.isEmpty else { return }
         let item = RecentTitle(name: String(title.prefix(180)), point: point,
+                               seasonInfo: previous?.seasonInfo, hiddenFromResume: previous?.hiddenFromResume,
                                artwork: RecentTitle.imageURL(artwork) ?? previous?.artwork)
         guard titles.first != item else { return }
         if titles.first?.id != path { snapshot() }
@@ -378,6 +432,10 @@ final class WatchHistory: ObservableObject {
             }
             return
         }
+        // The outgoing preview can emit a final loading event before /watch
+        // is committed. A fresh catalogue document still requires verification.
+        if page.loading, lastCatalogue == page.document, let target = browser.cataloguePlayback,
+           target.profile == profileKey, target.expires > .now { return }
         if page.loading || lastCatalogue != page.document {
             lastCatalogue = page.document
             select(profile: nil)

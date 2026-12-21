@@ -18,16 +18,18 @@ enum SkipInterval {
 struct SkipIntervalPreferences: View {
     @AppStorage("skipBackward") private var backward = 10
     @AppStorage("skipForward") private var forward = 10
+    @AppStorage("replayInterval") private var replay = 15
 
     var body: some View {
-        Section("Skip intervals") {
+        Section("Skip and replay intervals") {
             interval("Skip back", value: $backward)
             interval("Skip forward", value: $forward)
+            interval("Smart Replay", value: $replay, fallback: 15)
         }
     }
 
-    private func interval(_ label: String, value: Binding<Int>) -> some View {
-        Picker(label, selection: Binding(get: { SkipInterval.valid(value.wrappedValue) },
+    private func interval(_ label: String, value: Binding<Int>, fallback: Int = 10) -> some View {
+        Picker(label, selection: Binding(get: { SkipInterval.choices.contains(value.wrappedValue) ? value.wrappedValue : fallback },
                                          set: { value.wrappedValue = $0 })) {
             ForEach(SkipInterval.choices, id: \.self) { Text("\($0) seconds").tag($0) }
         }
@@ -36,6 +38,14 @@ struct SkipIntervalPreferences: View {
 
 @MainActor
 final class SmartReplay {
+    static func interval(_ value: Int, title: String? = nil, profileKey: String? = nil,
+                         defaults: UserDefaults = .standard) -> Int {
+        if let custom = LanguageSeries(title: title, profileKey: profileKey)?.replayInterval(in: defaults) {
+            return custom
+        }
+        return SkipInterval.choices.contains(value) ? value : 15
+    }
+
     private struct Request {
         let path: String
         let document: Int
@@ -54,6 +64,7 @@ final class SmartReplay {
 
     private weak var browser: Browser?
     private var active: Request?
+    var isActive: Bool { active != nil }
 
     func start(browser: Browser, session: PlaybackSession, profileKey: String?) {
         guard active == nil else {
@@ -68,6 +79,8 @@ final class SmartReplay {
         active = request
         let choice = session.languages.beginReplay(path: path, profileKey: profileKey, title: session.title)
         var arguments: [String: Any] = request.arguments
+        arguments["replayInterval"] = Self.interval(UserDefaults.standard.integer(forKey: "replayInterval"),
+                                                    title: session.title, profileKey: profileKey)
         arguments["subtitles"] = choice.subtitles
         arguments["preferences"] = choice.preferences
         browser.webView.callAsyncJavaScript(SmartReplayReadout.start, arguments: arguments,
@@ -94,7 +107,7 @@ final class SmartReplay {
                 return
             }
             switch data["captions"] as? String {
-            case "temporary":
+            case "temporary", "shared":
                 active?.segment = from...end
                 browser.showNotice("Smart Replay · Subtitles on for this segment")
             case "on":

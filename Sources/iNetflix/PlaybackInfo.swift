@@ -36,6 +36,10 @@ private struct PlaybackInfo: View {
     let history: QualityHistory
     @State private var section = Section.live
     @State private var range = QualityRange.minute
+    @State private var hovered: Int?
+    @State private var held: QualityTrend?
+    @State private var selected = 59
+    @State private var includePrevious = false
     @State private var events = Events.stream
     @State private var explainStability = false
     @State private var copyResult: String?
@@ -62,12 +66,13 @@ private struct PlaybackInfo: View {
                     copyResult = nil
                 }
                 Button("Export…", systemImage: "square.and.arrow.up") {
-                    let text = history.report(for: reading)
+                    let compare = includePrevious && history.previousSession != nil
+                    let text = history.report(for: reading, includePrevious: compare)
                     dismiss()
-                    Task { await QualityExport.save(text) }
+                    Task { await QualityExport.save(text, comparison: compare) }
                 }
                 .disabled(!canCopy && history.timeToFirstPlayback == nil && !history.hasMeasurements)
-                .help("Save the current session without titles, viewing positions or identifiers")
+                .help("Save measurements without titles, viewing positions or identifiers")
             }
             .controlSize(.small)
             resolution
@@ -111,12 +116,14 @@ private struct PlaybackInfo: View {
         VStack(alignment: .leading, spacing: 10) {
             switch section {
             case .live:
-                if !rows.isEmpty { measurements(rows) }
+                measurements(reading.evidence)
+                Text("4K starts at 3,840 pixels wide. HDR support describes capability. A matching codec confirms Dolby Vision.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                measurements(rows.filter { $0.name != "HDR support" && $0.name != "Format" })
                 if reading.stats?.videoKbps == nil || reading.knownCodec == nil {
                     Text("Bitrate and codec need visible Netflix diagnostics. Close this panel, focus the player and press **⌃⌥⇧D**. Reopen with **⌘I**.")
                         .foregroundStyle(.secondary)
-                    Text("iNetflix confirms Dolby Vision from the video codec. HDR support alone cannot confirm the stream format.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             case .session:
                 HStack(alignment: .firstTextBaseline) {
@@ -147,24 +154,7 @@ private struct PlaybackInfo: View {
                     }.font(.caption).foregroundStyle(.secondary)
                 }
             case .trends:
-                Picker("Time range", selection: $range) {
-                    ForEach(QualityRange.allCases, id: \.self) { option in
-                        Text(option == .minute ? "Last minute" : "Last \(option.rawValue) minutes").tag(option)
-                    }
-                }
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                let trend = history.trend(range)
-                if history.samples.count < 2 || !trend.buffering.contains(where: { $0 != nil }) {
-                    Text("Waiting for more samples…").foregroundStyle(.secondary)
-                } else {
-                    Trend(name: "Video width", unit: "px", values: trend.widths)
-                    Trend(name: "Video bitrate", unit: "kbps", values: trend.bitrates)
-                    Trend(name: "Rebuffering", unit: nil, values: trend.buffering)
-                    Trend(name: "Dropped frames", unit: "per sample", values: trend.drops)
-                    Text("Each \(range.rawValue) s interval shows minimum width and bitrate, any rebuffering and peak frame drops. Newest on the right. Gaps indicate missing data.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                trends
             case .events:
                 Picker("Event type", selection: $events) {
                     Text("Stream changes").tag(Events.stream)
@@ -181,14 +171,58 @@ private struct PlaybackInfo: View {
             case .compare:
                 if let previous = history.previousSession {
                     comparison(previous)
+                    Toggle("Include this comparison in Export", isOn: $includePrevious)
+                    Text(QualityDiagnostics.durationHelp)
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Play another title to compare it with this session.")
                 }
-                Text("Only the previous session’s anonymous summary stays in memory. Export includes the current session only.")
+                Text("The previous session stays in memory as an anonymous summary. Export omits it by default.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var trends: some View {
+        let trend = held ?? history.trend(range)
+        let index = held == nil ? hovered : selected
+        let hold: @MainActor (Int) -> Void = { i in
+            if held == nil { held = trend }
+            selected = i
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("Time range", selection: $range) {
+                    ForEach(QualityRange.allCases, id: \.self) { option in
+                        Text(option == .minute ? "Last minute" : "Last \(option.rawValue) minutes").tag(option)
+                    }
+                }
+                .labelsHidden().pickerStyle(.menu)
+                .onChange(of: range) { held = nil; hovered = nil }
+                Spacer()
+                if let index { Text(trend.intervalLabel(at: index)).font(.caption) }
+                Stepper("Inspect interval", value: Binding(get: { index ?? 59 }, set: hold), in: 0...59)
+                    .labelsHidden().accessibilityValue(index.map(trend.intervalLabel) ?? "Live")
+                if held != nil {
+                    Button("Live") { held = nil; hovered = nil }.help("Return to live measurements")
+                }
+            }.controlSize(.small)
+            if !trend.buffering.contains(where: { $0 != nil }) {
+                Text("Waiting for playback samples…").foregroundStyle(.secondary)
+            } else {
+                Group {
+                    Trend(name: "Video width", unit: "px", values: trend.widths, index: index, hover: $hovered, hold: hold)
+                    Trend(name: "Video bitrate", unit: "kbps", values: trend.bitrates, index: index, hover: $hovered, hold: hold)
+                    Trend(name: "Rebuffering", unit: nil, values: trend.buffering, index: index, hover: $hovered, hold: hold)
+                    Trend(name: "Dropped frames", unit: "per sample", values: trend.drops, index: index, hover: $hovered, hold: hold)
+                }
+                Text(held == nil ? "Hover to inspect. Click or drag to freeze the charts." : "Charts paused. Times are relative to the frozen snapshot.")
+                    .font(.caption.weight(.medium))
+                Text("Each \(range.rawValue) s interval shows minimum width and bitrate, any rebuffering and peak playback drops. Gaps indicate missing data.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func eventList(_ items: [QualityDiagnostics.Event], empty: String, hint: String) -> some View {
@@ -252,12 +286,13 @@ private struct PlaybackInfo: View {
 /// Keep the save panel independent of the popover and auto-hiding toolbar.
 @MainActor
 private enum QualityExport {
-    static func save(_ text: String) async {
+    static func save(_ text: String, comparison: Bool) async {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
         panel.nameFieldStringValue = "Playback Session.txt"
         panel.canCreateDirectories = true
-        panel.message = "Includes health, stream measurements and recent samples for this session only. Titles, viewing positions and identifiers are omitted."
+        panel.message = (comparison ? "Includes this session and the previous anonymous summary." : "Includes this session only.") +
+            " Titles, viewing positions and identifiers are omitted."
         let response: NSApplication.ModalResponse
         if let window = NSApp.mainWindow {
             response = await panel.beginSheetModal(for: window)
@@ -281,10 +316,13 @@ private struct Trend: View {
     let name: String
     let unit: String?
     let values: [Int?]
+    let index: Int?
+    @Binding var hover: Int?
+    let hold: @MainActor (Int) -> Void
 
     var body: some View {
         let known = values.compactMap { $0 }
-        let summary = summary(for: known)
+        let summary = index.map { QualityTrend.value(values[$0], unit: unit) } ?? summary(for: known)
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
                 Text(name).fontWeight(.medium)
@@ -293,6 +331,10 @@ private struct Trend: View {
             }
             if let high = known.max() {
                 Chart {
+                    if let index {
+                        RuleMark(x: .value("Selected interval", Double(index)))
+                            .foregroundStyle(.primary)
+                    }
                     ForEach(values.indices, id: \.self) { i in
                         if let value = values[i] {
                             if value == 0 {
@@ -308,6 +350,24 @@ private struct Trend: View {
                 .chartYScale(domain: 0...max(high, 1))
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
+                .chartOverlay { proxy in
+                    GeometryReader { geometry in
+                        if let frame = proxy.plotFrame {
+                            let plot = geometry[frame]
+                            Rectangle().fill(.clear).contentShape(Rectangle())
+                                .onContinuousHover { phase in
+                                    if case .active(let point) = phase {
+                                        hover = QualityTrend.index(at: point.x - plot.minX, width: plot.width)
+                                    } else { hover = nil }
+                                }
+                                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                                    if let i = QualityTrend.index(at: drag.location.x - plot.minX, width: plot.width) {
+                                        hold(i)
+                                    }
+                                })
+                        }
+                    }
+                }
                 .frame(height: 32)
             }
         }

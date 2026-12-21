@@ -4,6 +4,10 @@ struct LanguagePicker: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
     @ObservedObject var session: PlaybackSession
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("replayInterval") private var globalInterval = 15
+    @State private var replay = 0
+    @State private var savedReplay = 0
     @State private var document: Int
     @State private var path: String
     @State private var profileKey: String?
@@ -34,6 +38,12 @@ struct LanguagePicker: View {
 
     private var requestedAudio: String { remember || menu?.currentAudio != audio ? audio : "" }
     private var requestedSubtitles: String { remember || menu?.currentSubtitles != subtitles ? subtitles : "" }
+    private var changingTracks: Bool { !requestedAudio.isEmpty || !requestedSubtitles.isEmpty }
+
+    private func close() {
+        if browser.sheet == .languages { browser.sheet = nil }
+        else { dismiss() }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,6 +98,15 @@ struct LanguagePicker: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let series {
+                Picker("Smart Replay for \(series.name)", selection: $replay) {
+                    Text("Default (\(SmartReplay.interval(globalInterval)) seconds)").tag(0)
+                    ForEach(SkipInterval.choices, id: \.self) { Text("\($0) seconds").tag($0) }
+                }
+                .disabled(request != nil)
+                .lineLimit(1)
+                .padding(.horizontal, 18).padding(.bottom, 12)
+            }
             if let message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.bottom, 10)
@@ -95,25 +114,29 @@ struct LanguagePicker: View {
             Divider()
             HStack {
                 Button("Show in Netflix") {
-                    browser.sheet = nil
+                    close()
                     session.languages.showMenu(browser: browser)
                 }
                 .disabled(request != nil)
                 Spacer()
-                Button("Cancel") { browser.sheet = nil }
+                Button("Cancel") { close() }
                     .keyboardShortcut(.cancelAction).disabled(request == .apply)
                 Button("Apply") { request = .apply }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(menu == nil || request != nil || (requestedAudio.isEmpty && requestedSubtitles.isEmpty))
+                    .disabled(request != nil || (!changingTracks && replay == savedReplay))
             }
             .padding(18)
         }
         .frame(width: 520, height: 374)
         .interactiveDismissDisabled(request == .apply)
-        .onChange(of: valid) { if !valid { browser.sheet = nil } }
+        .onAppear { session.languages.pickerVisible = true }
+        .onDisappear { session.languages.pickerVisible = false }
+        .onChange(of: valid) { if !valid { close() } }
         .onChange(of: session.title, initial: true) {
             guard valid, series == nil else { return }
             series = LanguageSeries(title: session.title, profileKey: profileKey)
+            savedReplay = series?.replayInterval() ?? 0
+            replay = savedReplay
             if let choices = series?.saved() {
                 saved = [choices["audio"], choices["subtitles"]].compactMap { $0 }
                     .filter { !$0.isEmpty }.joined(separator: " · ")
@@ -136,6 +159,11 @@ struct LanguagePicker: View {
 
     private func perform(_ action: Request) async {
         message = nil
+        if action == .apply && !changingTracks {
+            series?.saveReplayInterval(replay)
+            close()
+            return
+        }
         let a = requestedAudio
         let s = requestedSubtitles
         let result = await session.languages.tracks(browser: browser, path: path,
@@ -154,7 +182,8 @@ struct LanguagePicker: View {
             return
         }
         if remember, let series { series.save(audio: a, subtitles: s) }
-        browser.sheet = nil
+        if replay != savedReplay { series?.saveReplayInterval(replay) }
+        close()
         browser.showNotice(confirmation)
     }
 }

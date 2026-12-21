@@ -91,6 +91,88 @@ struct QualityDiagnosticsTests {
         #expect(history.nextSession().diagnostics == QualityDiagnostics())
     }
 
+    @Test func shareUsesEachFormatsOwnMeasuredSeconds() {
+        var history = QualityHistory()
+        let samples = [
+            stream(), stream(), stream(codec: nil), stream(1920, codec: nil),
+            stream(1920, codec: "avc1.640028"), stream(1920, codec: "avc1.640028")
+        ]
+        for (i, sample) in samples.enumerated() {
+            history.observe(state: "Playing", at: Double(i), blocked: false, reading: sample)
+        }
+        history.observe(state: "Paused", at: 6, blocked: false, reading: stream())
+        history.observe(state: "Playing", at: 8, blocked: false, reading: stream())
+        history.observe(state: "Playing", at: 30, blocked: false, reading: stream())
+        let fourK = history.diagnostics.fourK
+        #expect(fourK.confirmed == 2 && fourK.measured == 4 && fourK.unknown == 1)
+        let dolby = history.diagnostics.dolby
+        #expect(dolby.confirmed == 1 && dolby.measured == 2 && dolby.unknown == 3)
+        #expect(dolby.fraction == 0.5 && fourK.fraction == 0.5)
+        #expect(QualityDiagnostics.Share().fraction == nil)
+        #expect(history.report(for: Reading()).contains("Codec unknown\t3 s"))
+    }
+
+    @Test func resolutionAndHDRDoNotConfirmDolbyVision() {
+        let evidence = Reading(["width": "3840", "height": "1600", "report": "HDR support: true"])
+        #expect(evidence.evidence.map(\.value) == ["Confirmed", "Supported", "Unknown"])
+        #expect(stream(1920).evidence.map(\.value) == ["Below 4K", "Unknown", "Confirmed"])
+        #expect(Reading().evidence.allSatisfy { $0.value == "Unknown" })
+    }
+
+    @Test func seekSequenceCatchesBriefSeeksAndResetsBreakComparability() {
+        var history = QualityHistory()
+        for (i, sequence) in [0, 1, 1, 0].enumerated() {
+            let sample = Reading(["seekSequence": String(sequence), "position": String(i),
+                                  "width": "3840", "height": "2160",
+                                  "droppedFrames": String(i), "totalFrames": String(10 + i * 10)])
+            history.observe(state: "Playing", at: Double(i), blocked: false, reading: sample)
+        }
+        #expect(history.diagnostics.seekFrames.dropped == 1)
+        #expect(history.diagnostics.playbackFrames.dropped == 1)
+        #expect(history.diagnostics.fourK.measured == 1)
+        #expect(history.samples.map(\.droppedFrames) == [nil, nil, 1, nil])
+    }
+
+    @Test func bufferingAfterShortSeekDoesNotCountAsRebuffer() {
+        var history = QualityHistory()
+        for (i, state) in ["Playing", "Buffering", "Buffering", "Playing"].enumerated() {
+            let reading = Reading(["seekSequence": i == 0 ? "0" : "1"])
+            history.observe(state: state, at: Double(i), blocked: false, reading: reading)
+        }
+        #expect(history.rebufferCount == 0)
+        #expect(history.rebufferDuration == 0)
+        #expect(history.stability.buffering == 0)
+    }
+
+    @Test func optionalComparisonExportsOnlyPreviousSummary() {
+        var history = QualityHistory()
+        history.observe(state: "Playing", at: 0, blocked: false, reading: stream())
+        history.observe(state: "Playing", at: 1, blocked: false, reading: stream(), window: .mini)
+        var next = history.nextSession()
+        next.observe(state: "Playing", at: 3, blocked: false, reading: Reading())
+        #expect(!next.report(for: Reading()).contains("Session comparison"))
+        let export = next.report(for: Reading(), includePrevious: true)
+        #expect(export.contains("Measurement\tCurrent\tPrevious"))
+        #expect(export.contains("Confirmed format\t—\tDolby Vision"))
+        #expect(export.contains("Codec measured\t0 s\t1 s"))
+        for excluded in ["Private", "900", "dvhe", "Mini Player", "3840 × 1600"] {
+            #expect(!export.contains(excluded))
+        }
+    }
+
+    @Test func trendInspectionMapsBothEdgesAndPreservesMissingData() {
+        #expect(QualityTrend.index(at: -1, width: 300) == 0)
+        #expect(QualityTrend.index(at: 150, width: 300) == 30)
+        #expect(QualityTrend.index(at: 300, width: 300) == 59)
+        #expect(QualityTrend.index(at: .nan, width: 300) == nil)
+        #expect(QualityTrend.index(at: 0, width: 0) == nil)
+        let trend = QualityTrend([], range: .fiveMinutes)
+        #expect(trend.intervalLabel(at: 59) == "0–5 s ago")
+        #expect(trend.intervalLabel(at: 0) == "295–300 s ago")
+        #expect(QualityTrend.value(trend.buffering[0], unit: nil) == "No data")
+        #expect(QualityTrend.value(0, unit: nil) == "No")
+    }
+
     @Test func eventListsStayBoundedWhileSessionCountsContinue() {
         var history = QualityHistory()
         for index in 0...120 {

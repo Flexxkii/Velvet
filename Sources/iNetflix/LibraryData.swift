@@ -9,6 +9,7 @@ struct SavedTitle: Codable, Equatable, Identifiable {
     var duration: Double?
     var episode: EpisodeReference?
     var id: String { episode.map { path + "#" + $0.id } ?? path }
+    var catalogue: Bool { path.hasPrefix("/title/") }
     var isEpisode: Bool { episode != nil || name.contains(" · E") || name.contains(" · Chapter ") || name.contains(" · Season ") }
     var url: URL { Catalogue.home.url.deletingLastPathComponent().appending(path: path) }
 
@@ -24,7 +25,8 @@ struct SavedTitle: Codable, Equatable, Identifiable {
     }
 
     var valid: Bool {
-        path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil &&
+        (path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil ||
+         (episode == nil && path.wholeMatch(of: /\/title\/[0-9]{1,16}/) != nil)) &&
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 512 &&
         (episode?.valid ?? true) &&
         (duration.map { $0.isFinite && $0 > 0 && $0 <= 604_800 } ?? true) &&
@@ -99,7 +101,7 @@ struct LibraryArchive: Equatable, Codable {
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= maxBytes else { throw LibraryError.tooLarge }
         func unique<T: Identifiable>(_ list: [T]) -> Bool { Set(list.map(\.id)).count == list.count }
-        func valid(_ item: RecentTitle) -> Bool { item.point.valid && SavedTitle(item).valid }
+        func valid(_ item: RecentTitle) -> Bool { item.point.valid && SavedTitle(item).valid && (item.seasonInfo?.valid ?? true) }
         guard let value = try? JSONDecoder().decode(Self.self, from: data), value.version == 1,
               value.titles.count <= 20, unique(value.titles), value.titles.allSatisfy(valid),
               unique(value.bookmarks), value.bookmarks.allSatisfy({
@@ -131,5 +133,19 @@ struct LibraryArchive: Equatable, Codable {
                 append(group.items, to: &personal.collections[index].items)
             } else { personal.collections.append(group) }
         }
+    }
+}
+
+struct SeasonProgress: Codable, Equatable {
+    let name: String
+    let index: Int
+    let total: Int
+    let next: SavedTitle?
+    var valid: Bool {
+        name.count <= 120 && total > 0 && total <= 1000 && (1...total).contains(index) &&
+            (next.map { $0.valid && !$0.catalogue } ?? true)
+    }
+    var summary: String {
+        [name, "Episode \(index) of \(total)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

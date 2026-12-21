@@ -15,12 +15,12 @@ final class CinemaDimming {
         return frames
     }
 
-    static func shade(frame: NSRect) -> NSPanel {
+    static func shade(frame: NSRect, black: Bool = false) -> NSPanel {
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = NSColor.black.withAlphaComponent(0.65)
+        panel.isOpaque = black
+        panel.backgroundColor = NSColor.black.withAlphaComponent(black ? 1 : 0.65)
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = true
@@ -29,14 +29,14 @@ final class CinemaDimming {
         return panel
     }
 
-    func apply(to window: NSWindow) {
+    func apply(to window: NSWindow, surround: CinemaSurround) {
         clear()
-        guard NSApp.isActive, window.isKeyWindow, window.isVisible, window.isOnActiveSpace,
+        guard surround != .off, NSApp.isActive, window.isKeyWindow, window.isVisible, window.isOnActiveSpace,
               window.styleMask.contains(.fullScreen), window.attachedSheet == nil,
               let screen = window.screen else { return }
         let targets = Self.targets(screens: NSScreen.screens.map(\.frame), playback: screen.frame, window: window.frame)
         for frame in targets {
-            let panel = Self.shade(frame: frame)
+            let panel = Self.shade(frame: frame, black: surround == .black)
             panels.append(panel)
             panel.orderFront(nil)
         }

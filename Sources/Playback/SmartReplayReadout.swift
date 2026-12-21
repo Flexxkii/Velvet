@@ -7,7 +7,9 @@ package enum SmartReplayReadout {
             !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime) || video.currentTime < 1)
             return false;
         const end = video.currentTime;
-        const start = Math.max(0, end - 15);
+        const interval = typeof replayInterval === 'number' && [5,10,15,30].includes(replayInterval)
+            ? replayInterval : 15;
+        const start = Math.max(0, end - interval);
         const paused = video.paused;
         const replay = {token: replayToken, path: expectedPath, start, end};
         video.iNetflixReplay = replay;

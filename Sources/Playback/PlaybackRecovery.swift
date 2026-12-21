@@ -1,7 +1,21 @@
 /// Detect sustained startup and playback stalls within a single document.
 package struct PlaybackRecovery {
+    private enum Wait { case startup, empty, layout, stalled }
+    private var waitingFor: Wait?
     package private(set) var shouldOfferRetry = false
+    package private(set) var shouldOfferPlay = false
+    package var permitsAutomaticRetry: Bool { waitingFor == .stalled }
+    package var guidance: String? {
+        guard shouldOfferRetry else { return nil }
+        if shouldOfferPlay { return "The video is paused. Try starting it without reloading." }
+        switch waitingFor {
+        case .layout: return "iNetflix can’t recognize this player layout. Try Netflix’s controls first."
+        case .empty, .startup: return "No video yet. Check for a Netflix prompt or Play button before retrying."
+        case .stalled, nil: return nil
+        }
+    }
     private var starting = true
+    private var wasActive = false
     private var dismissed = false
     private var previousPosition: Double?
     private var waitingSince: ContinuousClock.Instant?
@@ -9,12 +23,17 @@ package struct PlaybackRecovery {
     package init() {}
 
     package mutating func observe(state: String?, position: Double?, startupPending: Bool,
+                                 unknownLayout: Bool = false, emptyPlayer: Bool = false,
                                  now: ContinuousClock.Instant = .now) {
         let active = state == "Playing" || state == "Buffering"
+        let pausedAtStart = state == "Paused" && starting && (startupPending || position == 0)
         let position = position.flatMap { active && $0.isFinite && $0 >= 0 ? $0 : nil }
+        shouldOfferPlay = false
+        if active { wasActive = true }
+        else if state == "Paused" || state == "Ended" { wasActive = false }
 
         // A paused player stays paused even after Netflix fades its controls.
-        if state == "Playing" || state == "Ended" || (state == "Paused" && !startupPending) {
+        if state == "Playing" || state == "Ended" || (state == "Paused" && !pausedAtStart) {
             starting = false
         }
 
@@ -29,21 +48,30 @@ package struct PlaybackRecovery {
         }
         previousPosition = position
 
-        let waitingForPlayer = starting && startupPending && (state == nil || state == "Paused")
-        guard waitingForPlayer || position != nil else {
+        let reason: Wait?
+        if position != nil { reason = .stalled }
+        else if state == nil && unknownLayout && (starting || wasActive) { reason = .layout }
+        else if starting && ((state == nil && startupPending) || pausedAtStart) { reason = .startup }
+        else if state == nil && emptyPlayer && (starting || wasActive) { reason = .empty }
+        else { reason = nil }
+        if waitingFor != reason { waitingSince = nil }
+        waitingFor = reason
+        guard let reason else {
             waitingSince = nil
             shouldOfferRetry = false
             return
         }
         let since = waitingSince ?? now
         waitingSince = since
-        let delay: Duration = waitingForPlayer ? .seconds(25) : .seconds(18)
+        let delay: Duration = reason == .stalled ? .seconds(18) : .seconds(25)
         shouldOfferRetry = !dismissed && now - since >= delay
+        shouldOfferPlay = shouldOfferRetry && pausedAtStart
     }
 
     package mutating func dismiss() {
         dismissed = true
         shouldOfferRetry = false
+        shouldOfferPlay = false
     }
 }
 

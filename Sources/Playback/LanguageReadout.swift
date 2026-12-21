@@ -6,6 +6,11 @@ package enum LanguageReadout {
     package static let manualChoices = #"""
         ;(() => {
             if (location.origin !== 'https://www.netflix.com') return;
+            window.addEventListener('volumechange', event => {
+                const video = event.target;
+                if (video instanceof HTMLVideoElement && !video.muted && video.volume > 0)
+                    delete video.iNetflixManualMutePath;
+            }, true);
             window.addEventListener('click', event => {
                 if (!event.isTrusted || !/^\/watch\/\d+$/.test(location.pathname)) return;
                 const target = event.target;
@@ -15,7 +20,11 @@ package enum LanguageReadout {
                 if (!track && !target.closest?.('\#(control)')) return;
                 \#(PlayerReadout.player)
                 if (video) video.iNetflixManualLanguagePath = location.pathname;
-                if (video && track) delete video.iNetflixReplay;
+                if (video && track) {
+                    delete video.iNetflixReplay;
+                    delete video.iNetflixMuteCaptions;
+                    if (video.muted || video.volume === 0) video.iNetflixManualMutePath = location.pathname;
+                }
             }, true);
         })();
         """#
@@ -24,12 +33,27 @@ package enum LanguageReadout {
     // controls the viewer can see, and let Netflix manage track changes.
     package static let command = #"""
         \#(PlayerReadout.player)
-        if (!video || blocked || video.ended || location.pathname !== expectedPath) return false;
+        if (!video || video.ended || location.pathname !== expectedPath) return false;
+        if (blocked) return action === 'muteStart' || action === 'muteEnd' ? 'busy' : false;
         if (action === 'restore' && video.iNetflixManualLanguagePath === expectedPath) return false;
+        const muting = action === 'muteStart' || action === 'muteEnd';
         const replaying = action === 'replayStart' || action === 'replayEnd';
+        const temporary = muting || replaying;
+        const muted = () => video.muted || video.volume === 0;
         const replay = video.iNetflixReplay;
         if (replaying && (!replay || replay.token !== replayToken || replay.path !== expectedPath)) return false;
-        if (action === 'toggle' || (action === 'apply' && subtitles)) delete video.iNetflixReplay;
+        if (action === 'muteStart') {
+            if (!muted() || video.iNetflixManualMutePath === expectedPath) return false;
+            if (replay && !replay.temporary) return 'busy';
+            video.iNetflixMuteCaptions = {token: captionToken, path: expectedPath};
+        }
+        const mute = video.iNetflixMuteCaptions;
+        if (muting && (!mute || mute.token !== captionToken || mute.path !== expectedPath)) return 'changed';
+        if (action === 'toggle' || (action === 'apply' && subtitles)) {
+            delete video.iNetflixReplay;
+            delete video.iNetflixMuteCaptions;
+            if (muted()) video.iNetflixManualMutePath = location.pathname;
+        }
 
         const request = {};
         video.iNetflixLanguageRequest = request;
@@ -41,7 +65,8 @@ package enum LanguageReadout {
         const active = () => !listener.signal.aborted && video.iNetflixLanguageRequest === request &&
             location.pathname === expectedPath && video.isConnected && visible(video) &&
             !video.ended && !video.error && !video.seeking && (action !== 'restore' || !video.paused) &&
-            (!replaying || video.iNetflixReplay === replay) && !playerObstructed();
+            (!replaying || video.iNetflixReplay === replay) &&
+            (!muting || video.iNetflixMuteCaptions === mute) && !playerObstructed();
         const shown = selector => [...document.querySelectorAll(selector)].filter(visible);
         // Netflix's open lists scroll independently. The selected language
         // can be outside the viewport while a window resize is settling.
@@ -136,6 +161,7 @@ package enum LanguageReadout {
         const alreadyOpen = open();
         let leaveOpen = false;
         try {
+            if (muting && alreadyOpen) return 'busy';
             if (!active() || ((action === 'restore' || replaying) && alreadyOpen)) return false;
             if (!await reveal() || !active()) return false;
             if (action === 'menu') { leaveOpen = true; return true; }
@@ -145,7 +171,7 @@ package enum LanguageReadout {
                 await waitFor(() => selected('audio') && selected('subtitle'), 500);
                 if (!active() || !open()) return false;
             }
-            if (replaying && !await waitFor(() => selected('subtitle'), 500)) return false;
+            if (temporary && !await waitFor(() => selected('subtitle'), 500)) return false;
             const prefs = typeof preferences === 'object' ? preferences : {};
             let wantedAudio = '', wantedSubtitles = '';
             if (action === 'restore' || action === 'apply') {
@@ -158,16 +184,31 @@ package enum LanguageReadout {
             }
             if (!active() || !open()) return false;
             const items = available('subtitle');
-            if (action === 'toggle' || replaying) {
+            if (action === 'toggle' || temporary) {
                 const off = items.find(row => /^(off|uit|aus|désactivé|desactivado|desativado|disattivati|kapalı)$/.test(name(row)));
                 const current = selected('subtitle');
-                if (!off || !current) { leaveOpen = !replaying; return false; }
-                if (action === 'replayEnd') {
-                    if (current !== replay.temporary || label(off) !== replay.previous) return 'changed';
+                if (!off || !current) { leaveOpen = !temporary; return false; }
+                const owner = muting ? mute : replay;
+                if (action === 'replayEnd' || action === 'muteEnd') {
+                    if (muting && muted() && !releaseWhileMuted) return 'busy';
+                    if (current !== owner.temporary || label(off) !== owner.previous) return 'changed';
                     const target = await select('subtitle', off);
-                    return active() && target === replay.previous && selected('subtitle') === target;
+                    return active() && target === owner.previous && selected('subtitle') === target;
                 }
-                if (action === 'replayStart' && current !== label(off)) return 'on';
+                if (muting && !muted()) return false;
+                if (temporary && current !== label(off)) {
+                    // Whichever starts first, only one action owns restoration.
+                    // Keep the track until both replay and mute have ended.
+                    if (replaying && mute?.path === expectedPath && mute.temporary === current) return 'shared';
+                    if (muting && replay?.path === expectedPath && replay.temporary === current &&
+                        replay.previous === label(off)) {
+                        mute.previous = replay.previous;
+                        mute.temporary = current;
+                        delete video.iNetflixReplay;
+                        return 'temporary';
+                    }
+                    return 'on';
+                }
                 let item = off;
                 if (current === label(off)) {
                     const options = items.filter(row => row !== off);
@@ -179,10 +220,10 @@ package enum LanguageReadout {
                     video.iNetflixLastSubtitle = {path: expectedPath, name: current};
                 }
                 wantedSubtitles = await select('subtitle', item);
-                if (action === 'replayStart') {
+                if (temporary) {
                     if (!active() || !wantedSubtitles || selected('subtitle') !== wantedSubtitles) return false;
-                    replay.previous = current;
-                    replay.temporary = wantedSubtitles;
+                    owner.previous = current;
+                    owner.temporary = wantedSubtitles;
                     return 'temporary';
                 }
             } else if (action === 'restore' || action === 'apply') {
@@ -207,6 +248,9 @@ package enum LanguageReadout {
                     if (open() && active() && !document.fullscreenElement) key(control, 'Escape', 27);
                 }
             }
+            if (muting && video.iNetflixMuteCaptions === mute &&
+                (!mute.temporary || (action === 'muteEnd' && !alreadyOpen && (!muted() || releaseWhileMuted))))
+                delete video.iNetflixMuteCaptions;
             listener.abort();
         }
         """#

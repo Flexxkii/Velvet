@@ -71,7 +71,7 @@ final class QuickAddHandler: NSObject, WKScriptMessageHandler {
     weak var history: WatchHistory?
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let browser, let history, message.webView === browser.webView, message.frameInfo.isMainFrame,
+        guard let browser, !browser.accessLocked, let history, message.webView === browser.webView, message.frameInfo.isMainFrame,
               let page = browser.url, page.host == "www.netflix.com", NetflixURL.allows(page),
               !browser.loading, browser.library == nil, !browser.isPlayer, browser.sheet == nil,
               let data = message.body as? [String: String], let item = CardReadout.title(data) else { return }
@@ -95,7 +95,7 @@ final class QuickAddHandler: NSObject, WKScriptMessageHandler {
     }
 
     @objc private func selected(_ sender: NSMenuItem) {
-        guard let browser, let history, let selection = sender.representedObject as? Selection,
+        guard let browser, !browser.accessLocked, let history, let selection = sender.representedObject as? Selection,
               history.profileKey == selection.key, browser.document == selection.document,
               !browser.loading, !browser.isPlayer else { return }
         if sender.tag == 2 { history.play(selection.item, in: browser); return }

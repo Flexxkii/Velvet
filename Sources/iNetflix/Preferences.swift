@@ -17,6 +17,8 @@ enum Appearance: String, CaseIterable {
 struct Preferences: View {
     @ObservedObject var history: WatchHistory
     let browser: Browser
+    @ObservedObject var lock: AppLock
+    @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @AppStorage("appearance") private var appearance = Appearance.dark
     @AppStorage("launchDashboard") private var launchDashboard = false
     @AppStorage("menuBarVisibility") private var menuVisibility = MenuBarVisibility.off
@@ -85,6 +87,7 @@ struct Preferences: View {
                     ForEach(MenuBarVisibility.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Show in Now Playing", isOn: $nowPlaying)
+                NowPlayingSettings().disabled(!nowPlaying)
             } footer: {
                 Text("Share the current title and playback progress with macOS for media keys and Control Center.")
             }
@@ -118,6 +121,7 @@ struct Preferences: View {
 
     private var watching: some View {
         Form {
+            CaptionPreferences()
             LanguagePreferences(profileKey: history.profileKey)
             Section {
                 Toggle("Autoplay Up Next", isOn: $playQueue)
@@ -144,11 +148,12 @@ struct Preferences: View {
             } header: { Text("Floating window") } footer: {
                 Text("The player keeps the video’s aspect ratio and remembers your last size and position.")
             }
+            MiniPlayerSettings()
             Section("Controls") {
                 Slider(value: $miniOpacity, in: 0.4...1, step: 0.05) {
                     Text("Control opacity")
                 } minimumValueLabel: { Text("40%") } maximumValueLabel: { Text("100%") }
-                LabeledContent("Enter or exit Mini Player", value: "⇧⌘M")
+                LabeledContent("Enter or exit Mini Player", value: shortcuts.label(.mini))
                 Text("Move the pointer to reveal the timeline and volume controls. Double-click the video to return to the main window.")
                     .foregroundStyle(.secondary)
             }
@@ -175,12 +180,14 @@ struct Preferences: View {
             } header: { Text("Window controls") } footer: {
                 Text("With the sidebar closed, move the pointer to the top edge or pause to reveal controls.")
             }
+            ShortcutsSettings()
             LabeledContent("Show keyboard shortcuts", value: "⌘/")
         }
     }
 
     private var advanced: some View {
         Form {
+            PrivacySettings(lock: lock, history: history)
             Section {
                 Toggle("Remember local watch history", isOn: $rememberTitles)
                     .onChange(of: rememberTitles) {

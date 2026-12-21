@@ -3,17 +3,17 @@ import Combine
 
 /// A pause, a buffering cycle or a manual exit must never trigger re-entry.
 enum PlaybackFullScreen {
-    case ready, manual, entering, automatic, leaveAfterEntry
+    case ready, manual, entering, automatic, leaveAfterEntry, cancelledEntry
 
-    mutating func start(eligible: Bool) -> Bool {
-        guard self == .ready else { return false }
+    mutating func start(eligible: Bool, requested: Bool = false) -> Bool {
+        guard self == .ready || (requested && self == .manual) else { return false }
         self = eligible ? .entering : .manual
         return eligible
     }
 
     mutating func entered() -> Bool {
-        if self == .leaveAfterEntry {
-            self = .ready
+        if self == .leaveAfterEntry || self == .cancelledEntry {
+            self = self == .cancelledEntry ? .manual : .ready
             return true
         }
         if self == .entering { self = .automatic }
@@ -29,7 +29,7 @@ enum PlaybackFullScreen {
             self = .ready
             return false
         }
-        if self == .entering || self == .leaveAfterEntry {
+        if self == .entering || self == .leaveAfterEntry || self == .cancelledEntry {
             self = .leaveAfterEntry
             return false
         }
@@ -61,6 +61,7 @@ final class ImmersivePlayback: ObservableObject {
     private var dismissedDimming = false
     private var suspended = false
     private var transitioning = false
+    private var trackingMenu = false
     private var sleeping = false
     private var defaultInterval: Duration
     private var fullScreen = PlaybackFullScreen.ready
@@ -75,11 +76,33 @@ final class ImmersivePlayback: ObservableObject {
     }
 
     func playbackStarted(controls: WindowControls, autoFullScreen: Bool) {
+        startCinema(controls: controls, enabled: autoFullScreen, requested: false)
+    }
+
+    func toggleCinema(controls: WindowControls) {
+        guard let window = controls.window, window.attachedSheet == nil else { return }
+        guard controls.cinemaMode else {
+            startCinema(controls: controls, enabled: true, requested: true)
+            return
+        }
+        // A second press can arrive while AppKit is still creating a Space.
+        if fullScreen == .entering || fullScreen == .cancelledEntry {
+            fullScreen = .cancelledEntry
+        } else if fullScreen == .leaveAfterEntry {
+            return
+        } else if window.styleMask.contains(.fullScreen) {
+            // A manually retained Cinema window can outlive its original title.
+            relinquishFullScreen()
+            transition(window, entering: false)
+        }
+    }
+
+    private func startCinema(controls: WindowControls, enabled: Bool, requested: Bool) {
         let window = controls.window
-        let eligible = autoFullScreen && !controls.miniPlayer && !controls.fullScreen &&
+        let eligible = enabled && !controls.miniPlayer && !controls.fullScreen &&
             !controls.cinemaMode && window?.isKeyWindow == true &&
             window?.styleMask.contains(.fullScreen) == false && window?.attachedSheet == nil
-        guard fullScreen.start(eligible: eligible), let window else { return }
+        guard fullScreen.start(eligible: eligible, requested: requested), let window else { return }
         controls.prepareCinema(on: CinemaDisplay.preferred?.frame)
         guard controls.cinemaMode else {
             fullScreen.relinquish()
@@ -111,10 +134,24 @@ final class ImmersivePlayback: ObservableObject {
                 self.refreshEnvironment()
             }
         }
-        window.toggleFullScreen(nil)
+        transition(window, entering: true)
+    }
+
+    // SwiftUI can deliver onChange during NSHostingView.layout. AppKit's
+    // full-screen controller must be able to set the window frame outside
+    // that layout pass, with the original title bar already restored.
+    private func transition(_ target: NSWindow, entering: Bool) {
+        if target === window { suspend() }
+        DispatchQueue.main.async { [weak target, weak self] in
+            guard let target, target.isVisible, target.styleMask.contains(.fullScreen) != entering else { return }
+            if entering && self?.fullScreenWindow !== target { return }
+            target.toggleFullScreen(nil)
+        }
     }
 
     private func relinquishFullScreen() {
+        entryTimeout?.cancel()
+        entryTimeout = nil
         fullScreen.relinquish()
         fullScreenObserver = nil
         fullScreenWindow = nil
@@ -144,7 +181,7 @@ final class ImmersivePlayback: ObservableObject {
         defer { fullScreenWindow = nil }
         guard let fullScreenWindow, fullScreenWindow.styleMask.contains(.fullScreen),
               fullScreenWindow.isVisible else { return }
-        fullScreenWindow.toggleFullScreen(nil)
+        transition(fullScreenWindow, entering: false)
     }
 
     func setActive(_ active: Bool, window: NSWindow?, seconds: Double? = nil, controls: WindowControls? = nil) {
@@ -156,6 +193,7 @@ final class ImmersivePlayback: ObservableObject {
         dismissedDimming = false
         sleeping = false
         transitioning = false
+        trackingMenu = false
         observeEnvironment(window)
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown,
                                            .scrollWheel, .keyDown]
@@ -170,7 +208,10 @@ final class ImmersivePlayback: ObservableObject {
                 return event
             }
             let top = window.frame.height - event.locationInWindow.y
-            if event.type == .mouseMoved, window.isKeyWindow, !self.pointerActive { self.pointerActive = true }
+            if event.type == .mouseMoved, window.isKeyWindow {
+                let overVideo = top > (self.hidden ? 18 : 64)
+                if self.pointerActive != overVideo { self.pointerActive = overVideo }
+            }
             self.activity(revealToolbar: top <= (self.hidden ? 18 : 64))
             return event
         }
@@ -180,6 +221,7 @@ final class ImmersivePlayback: ObservableObject {
     private func observeEnvironment(_ window: NSWindow) {
         let center = NotificationCenter.default
         for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification,
+                     NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
                      NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
                      NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
                      NSWindow.didChangeScreenNotification, NSWindow.willCloseNotification] {
@@ -187,7 +229,7 @@ final class ImmersivePlayback: ObservableObject {
                 guard let self else { return }
                 switch note.name {
                 case NSWindow.willCloseNotification: self.stop()
-                case NSWindow.didResignKeyNotification: self.suspend()
+                case NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification: self.suspend()
                 case NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification:
                     self.transitioning = true
                     self.suspend()
@@ -198,6 +240,15 @@ final class ImmersivePlayback: ObservableObject {
                 }
             }.store(in: &observers)
         }
+        for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
+            center.publisher(for: name).sink { [weak self] note in
+                guard let self else { return }
+                self.trackingMenu = note.name == NSMenu.didBeginTrackingNotification
+                self.refreshEnvironment()
+            }.store(in: &observers)
+        }
+        workspace.publisher(for: NSWorkspace.activeSpaceDidChangeNotification).receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshEnvironment() }.store(in: &observers)
         for name in [NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification,
                      NSApplication.didChangeScreenParametersNotification] {
             center.publisher(for: name).sink { [weak self] note in
@@ -229,13 +280,13 @@ final class ImmersivePlayback: ObservableObject {
 
     private func refreshEnvironment() {
         suspend()
-        guard let window, !sleeping, !transitioning, window.attachedSheet == nil,
-              !window.isVisible || (window.isKeyWindow && NSApp.isActive) else { return }
+        guard let window, !sleeping, !transitioning, !trackingMenu, window.attachedSheet == nil,
+              !window.isVisible || (window.isKeyWindow && NSApp.isActive && window.isOnActiveSpace) else { return }
         suspended = false
         let id = controls?.cinemaMode == true ? window.screen.flatMap(CinemaDisplay.identifier) : nil
         let profile = CinemaProfile(screenID: id)
         idleInterval = profile.delay.map { .seconds($0) } ?? defaultInterval
-        if profile.dim && !dismissedDimming { dimming.apply(to: window) }
+        if !dismissedDimming { dimming.apply(to: window, surround: profile.surround) }
         activity(revealToolbar: true)
     }
 
@@ -265,6 +316,9 @@ final class ImmersivePlayback: ObservableObject {
 
     private func hideCursorIfInsidePlayer() {
         guard let window, window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil,
+              !window.inLiveResize, window.isOnActiveSpace, !trackingMenu,
+              !NSWorkspace.shared.isVoiceOverEnabled, !NSWorkspace.shared.isSwitchControlEnabled,
+              !(controls?.cinemaMode == true && UserDefaults.standard.bool(forKey: "cinemaKeepCursor")),
               NSEvent.pressedMouseButtons == 0,
               NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
         else { return }

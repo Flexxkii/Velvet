@@ -235,3 +235,151 @@ struct SmartReplayTests {
         }
     }
 }
+
+extension SmartReplayTests {
+    @Test func replayPreferenceIsIndependentOfSavedLanguagesAndProfileScoped() throws {
+        let suite = "ReplayTests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let series = try #require(LanguageSeries(title: "Island · E1", profileKey: "a"))
+        #expect(SmartReplay.interval(0) == 15)
+        series.saveReplayInterval(30, in: defaults)
+        series.save(audio: "Japanese", subtitles: "", in: defaults)
+        #expect(SmartReplay.interval(10, title: "Island · E2", profileKey: "a", defaults: defaults) == 30)
+        #expect(SmartReplay.interval(10, title: "Island · E2", profileKey: "b", defaults: defaults) == 10)
+        #expect(SmartReplay.interval(5, title: "Forest · E1", profileKey: "a", defaults: defaults) == 5)
+        series.saveReplayInterval(nil, in: defaults)
+        #expect(series.replayInterval(in: defaults) == nil)
+        #expect(series.saved(in: defaults)?["audio"] == "Japanese")
+        series.saveReplayInterval(5, in: defaults)
+        WatchHistory(defaults: defaults).signedOut()
+        #expect(series.replayInterval(in: defaults) == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [5, 10, 15, 30, 60])
+    func smartReplayUsesConfiguredDuration(_ value: Int) async throws {
+        let view = try await fixture()
+        var params: [String: Any] = arguments
+        params["replayInterval"] = value
+        let result = try await view.callAsyncJavaScript(SmartReplayReadout.start, arguments: params,
+                                                        in: nil, contentWorld: .defaultClient) as? [String: Any]
+        let target = 42 - (value == 60 ? 15 : value)
+        #expect(result?["start"] as? Int == target)
+        #expect(try await evaluate("v.currentTime", on: view) == String(target))
+    }
+
+    @Test func muteTransitionsAreOptInAndDoNotFightManualChoices() {
+        var state = MutedCaptions()
+        #expect(state.next(enabled: false, muted: true, replaying: false) == nil)
+        #expect(state.next(enabled: true, muted: nil, replaying: false) == nil)
+        #expect(state.next(enabled: true, muted: true, replaying: false) == .enable)
+        #expect(state.defersLanguageRestore)
+        state.finish("busy")
+        #expect(!state.defersLanguageRestore)
+        #expect(state.next(enabled: true, muted: true, replaying: false) == .enable)
+        state.finish("on")
+        #expect(state.next(enabled: true, muted: true, replaying: false) == nil)
+        #expect(state.next(enabled: true, muted: false, replaying: false) == nil)
+        #expect(state.next(enabled: true, muted: true, replaying: false) == .enable)
+        state.finish("temporary")
+        #expect(state.defersLanguageRestore)
+        #expect(state.next(enabled: true, muted: false, replaying: true) == nil)
+        #expect(state.next(enabled: true, muted: false, replaying: false) == .restore)
+        state.finish("changed")
+        #expect(!state.defersLanguageRestore)
+        #expect(state.next(enabled: true, muted: false, replaying: false) == nil)
+        #expect(state.next(enabled: true, muted: true, replaying: false) == .enable)
+        state.finish("temporary")
+        #expect(state.next(enabled: false, muted: true, replaying: false) == .restore)
+    }
+
+    private func captions(_ view: WKWebView, _ action: String, disabling: Bool = false) async throws -> Any? {
+        try await view.callAsyncJavaScript(LanguageReadout.command, arguments: [
+            "action": action, "captionToken": "mute", "expectedPath": "/watch/1", "releaseWhileMuted": disabling,
+            "subtitles": "Dutch", "preferences": ["seriesSubtitles": "English"]
+        ], in: nil, contentWorld: .defaultClient)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func disablingAtZeroVolumeReleasesOnlyOwnedSubtitles() async throws {
+        let view = try await fixture()
+        _ = try await evaluate("v.volume = 0", on: view)
+        #expect(try await captions(view, "muteStart") as? String == "temporary")
+        #expect(try await evaluate("options.hidden", on: view) == "true")
+        #expect(try await captions(view, "muteEnd") as? String == "busy")
+        #expect(try await evaluate("clicks", on: view) == "English")
+        #expect(try await captions(view, "muteEnd", disabling: true) as? Bool == true)
+        #expect(try await evaluate("clicks", on: view) == "English,Off")
+        #expect(try await evaluate("options.hidden", on: view) == "true")
+        _ = try await evaluate("options.lastElementChild.click()", on: view)
+        #expect(try await captions(view, "muteStart") as? String == "on")
+        #expect(try await evaluate("options.hidden", on: view) == "true")
+        #expect(try await captions(view, "muteEnd", disabling: true) as? String == "changed")
+        #expect(try await evaluate("clicks", on: view) == "English,Off,Dutch")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func muteRespectsSeriesAndManualOverrides() async throws {
+        let view = try await fixture()
+        #expect(try await captions(view, "muteStart") as? Bool == false)
+        _ = try await evaluate("v.muted = true", on: view)
+        #expect(try await captions(view, "muteStart") as? String == "temporary")
+        #expect(try await evaluate("clicks", on: view) == "English")
+        _ = try await view.callAsyncJavaScript(LanguageReadout.command, arguments: [
+            "action": "apply", "expectedPath": "/watch/1", "audio": "", "subtitles": "Dutch"
+        ], in: nil, contentWorld: .defaultClient)
+        _ = try await evaluate("v.muted = false", on: view)
+        #expect(try await captions(view, "muteEnd") as? String == "changed")
+        #expect(try await evaluate("clicks", on: view) == "English,Dutch")
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func muteAndReplayShareOneSubtitleRestoration(muteFirst: Bool) async throws {
+        let view = try await fixture()
+        if muteFirst {
+            _ = try await evaluate("v.muted = true", on: view)
+            #expect(try await captions(view, "muteStart") as? String == "temporary")
+        }
+        let result = try await command(SmartReplayReadout.start, on: view) as? [String: Any]
+        #expect(result?["captions"] as? String == (muteFirst ? "shared" : "temporary"))
+        if !muteFirst {
+            _ = try await evaluate("v.muted = true", on: view)
+            #expect(try await captions(view, "muteStart") as? String == "temporary")
+        }
+        _ = try await evaluate("v.currentTime = 43", on: view)
+        #expect(try await command(SmartReplayReadout.finish, on: view) as? String == "changed")
+        _ = try await evaluate("v.muted = false", on: view)
+        #expect(try await captions(view, "muteEnd") as? Bool == true)
+        #expect(try await evaluate("clicks", on: view) == (muteFirst ? "English,Off" : "Dutch,Off"))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func captionSheetIsRemovableAndOnlyStylesRenderedText() async throws {
+        let suite = "CaptionTests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(CaptionStyle(defaults) == nil)
+        defaults.set(true, forKey: "customCaptionStyle")
+        defaults.set("Yellow", forKey: "captionColor")
+        defaults.set("Extra Large", forKey: "captionSize")
+        let style = try #require(CaptionStyle(defaults))
+        let view = try await fixture()
+        _ = try await view.evaluateJavaScript("""
+            document.body.insertAdjacentHTML('beforeend',
+                '<span id="other">Unrelated</span><div class="player-timedtext"><span id="line">Caption</span>' +
+                '<span id="graphic"><img alt="Image caption"></span></div>');
+            const unchanged = () => [v,other,graphic].map(node => getComputedStyle(node).color).join();
+            """, in: nil, contentWorld: .defaultClient)
+        let before = try await evaluate("unchanged()", on: view)
+        let original = try await evaluate("getComputedStyle(line).color", on: view)
+        _ = try await view.callAsyncJavaScript(CaptionReadout.appearance, arguments: [
+            "captionToken": "sample", "expectedPath": "/watch/1", "rules": style.rules
+        ], in: nil, contentWorld: .defaultClient)
+        #expect(try await evaluate("getComputedStyle(line).color", on: view) == "rgb(255, 255, 0)")
+        #expect(try await evaluate("parseFloat(getComputedStyle(line).fontSize) >= 26", on: view) == "true")
+        #expect(try await evaluate("unchanged()", on: view) == before)
+        _ = try await view.callAsyncJavaScript(CaptionReadout.clear, arguments: ["captionToken": "old"],
+                                               in: nil, contentWorld: .defaultClient)
+        #expect(try await evaluate("getComputedStyle(line).color", on: view) == "rgb(255, 255, 0)")
+        _ = try await view.callAsyncJavaScript(CaptionReadout.clear, arguments: ["captionToken": "sample"],
+                                               in: nil, contentWorld: .defaultClient)
+        #expect(try await evaluate("getComputedStyle(line).color", on: view) == original)
+    }
+}
