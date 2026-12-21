@@ -46,3 +46,11 @@ Packaging requires Python 3.11 or later with `venv`, librsvg and the macOS comma
 Edit [Background.svg](Packaging/Background.svg) for the installer artwork and [dmg.py](Packaging/dmg.py) for the Finder layout. Packaging combines standard and Retina artwork, mounts the DMG read-only and checks the icon positions, background and Applications link. It also extracts the ZIP, verifies both app signatures, compares both copies with the original and prints SHA-256 checksums. The local signature is ad hoc. These builds are unnotarized.
 
 To regenerate [AppIcon.icns](Packaging/AppIcon.icns) from [AppIcon.svg](Packaging/AppIcon.svg), install librsvg and run `./Packaging/icon.sh` on macOS.
+
+### Publish a verified update
+
+For a Velvet release, increase both the three-part version and the integer build number in [Info.plist](Packaging/Info.plist). Update [What’s New](Sources/Velvet/WhatsNew.swift) for each feature release. Run the release tests and build above, then run `./package.sh --release` on the Apple silicon release Mac. Local builds and ordinary packaging do not need a signing key.
+
+This step signs the version, build, byte count and SHA-256 digest of the verified DMG with the Velvet Ed25519 key in the login Keychain. [SignUpdate.swift](Packaging/SignUpdate.swift) refuses to sign with a key that differs from the app’s pinned public key. Back up the signing key securely. Never put it in Git or a release. The tool’s `--init` option is for provisioning a new project only. Replacing the public key in source cannot update the trust already built into older installations.
+
+Upload both `Velvet-<version>-arm64-unnotarized.dmg` and `velvet-update.json` from `build/release-<version>/` to the same GitHub release tagged `v<version>`. Publish it as the latest stable release after both uploads succeed. Check the [live update manifest](https://github.com/Flexxkii/Velvet/releases/latest/download/velvet-update.json), compare the downloaded DMG with the local checksum and test **Velvet → Check for Updates…**. Do not rebuild or rename a signed image after generating its manifest.

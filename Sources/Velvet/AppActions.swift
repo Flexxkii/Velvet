@@ -2,7 +2,7 @@ import Playback
 import SwiftUI
 
 enum AppSheet: String, Identifiable {
-    case welcome, about, title, link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
+    case welcome, about, whatsNew, updates, sidebarSettings, title, link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
     var id: String { rawValue }
 }
 

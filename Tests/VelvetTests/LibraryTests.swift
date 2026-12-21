@@ -72,6 +72,79 @@ struct LibraryTests {
         }
     }
 
+    @Test func undoBookmarkDeletionRestoresSceneInPlaceAndPersistsOnce() throws {
+        try isolated { history, defaults in
+            let point = try #require(ResumePoint(path: one.path, position: 15.75, duration: 90))
+            let title = RecentTitle(name: one.name, point: point)
+            let scene = SceneBookmark(item: title, name: "Lookout", folder: "Ocean", notes: "Ship on horizon")
+            let original = [SceneBookmark(item: title, name: "Newest"), scene, SceneBookmark(item: title, name: "Oldest")]
+            for item in original.reversed() { history.updateBookmark(item) }
+            history.updateBookmark(scene, remove: true)
+            #expect(history.deletedBookmark?.scene == scene)
+            #expect(history.archive.bookmarks == [original[0], original[2]])
+            let beforeUndo = WatchHistory(defaults: defaults)
+            beforeUndo.select(profile: "Viewer")
+            #expect(beforeUndo.deletedBookmark == nil)
+            #expect(beforeUndo.bookmarks == history.bookmarks)
+            history.undoBookmarkDeletion(scene.id)
+            history.undoBookmarkDeletion(scene.id)
+            #expect(history.deletedBookmark == nil)
+            #expect(history.bookmarks == original)
+            let restored = WatchHistory(defaults: defaults)
+            restored.select(profile: "Viewer")
+            #expect(restored.bookmarks == original)
+        }
+    }
+
+    @Test func bookmarkUndoOnlyAppliesToTheLatestDeletion() throws {
+        try isolated { history, _ in
+            let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
+            let title = RecentTitle(name: one.name, point: point)
+            let first = SceneBookmark(item: title, name: "First")
+            let second = SceneBookmark(item: title, name: "Second")
+            history.updateBookmark(first)
+            history.updateBookmark(second)
+            history.updateBookmark(first, remove: true)
+            history.updateBookmark(second, remove: true)
+            history.undoBookmarkDeletion(first.id)
+            #expect(history.bookmarks.isEmpty)
+            #expect(history.deletedBookmark?.scene == second)
+            var replacement = second
+            replacement.name = "Edited"
+            history.updateBookmark(replacement)
+            history.updateBookmark(second, remove: true)
+            history.undoBookmarkDeletion(second.id)
+            #expect(history.deletedBookmark == nil)
+            #expect(history.bookmarks == [replacement])
+        }
+    }
+
+    @Test func bookmarkUndoIsDiscardedWhenLeavingBookmarksOrChangingViewerData() throws {
+        try isolated { history, _ in
+            let point = try #require(ResumePoint(path: one.path, position: 5, duration: 10))
+            let scene = SceneBookmark(item: RecentTitle(name: one.name, point: point), name: "One")
+            let key = try #require(history.profileKey)
+            let archive = LibraryArchive(titles: [], bookmarks: [], personal: PersonalLibrary(queue: [one]))
+            let data = try JSONEncoder().encode(archive)
+            let changes: [() throws -> Void] = [
+                { history.discardBookmarkUndo() },
+                { history.setPrivate(true) },
+                { try history.importArchive(data, for: key) },
+                { history.eraseViewerData() },
+                { history.select(profile: "Another viewer") }
+            ]
+            for change in changes {
+                history.updateBookmark(scene)
+                history.updateBookmark(scene, remove: true)
+                #expect(history.deletedBookmark != nil)
+                try change()
+                #expect(history.deletedBookmark == nil)
+                history.undoBookmarkDeletion(scene.id)
+                #expect(history.bookmarks.isEmpty)
+            }
+        }
+    }
+
     @Test func importKeepsLocalValuesAndRespectsHistoryOptOut() throws {
         try isolated { history, defaults in
             let key = try #require(history.profileKey)

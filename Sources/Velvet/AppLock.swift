@@ -127,7 +127,7 @@ struct LockScreen: View {
         }
         .padding(24)
         .frame(minWidth: 320, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
-        .background(.background)
+        .velvetBackground()
         .navigationTitle("Velvet")
     }
 }

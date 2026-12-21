@@ -8,6 +8,16 @@ The first launch presents a welcome panel. **Velvet → About Velvet** shows the
 
 Sign in on the Netflix page inside Velvet and choose a profile. The app remembers the WebKit session across launches.
 
+After upgrading, **What’s New** introduces the release once. Choose **Help → What’s New in Velvet** to see it again. In **Settings → General → Appearance**, choose **OLED** for black backgrounds in Velvet’s interface. System, Dark and Light remain available. Netflix controls the appearance of its web pages and video.
+
+## Software updates
+
+By default, Velvet checks the latest stable GitHub release once per launch. Turn off **Settings → General → Check for updates at launch** to skip this request. **Velvet → Check for Updates…** works either way. Automatic checks stay quiet when no update is available or the network is down. The manual check shows errors and offers a retry.
+
+Velvet requests a small signed file from GitHub without Netflix cookies, profile information or viewing history. It verifies the signature with a public key included in the app. A new release must have both a higher version and a higher build number. Choose **Download** to fetch the Apple silicon DMG. Velvet checks the file size and SHA-256 digest against the signed file before offering to save it, then verifies the saved copy before opening it.
+
+Quit Velvet. In Finder, drag the new app into Applications, choose Replace and eject the disk image. The update signature is separate from Apple notarization. These builds are ad hoc signed and unnotarized. For the first upgrade from 1.0, use the [release download](https://github.com/Flexxkii/Velvet/releases/latest).
+
 ## Home and search
 
 ### Home (⌘0)
@@ -22,15 +32,19 @@ Rows, languages and season controls depend on Netflix’s current layout. The ap
 
 ### Browsing
 
+Choose **Customize Sidebar** beside the magnifying glass at the top of the sidebar. Hide destinations such as Games or Languages, or drag sections to reorder them. The arrows also move sections. **Restore Defaults** brings every item back. This layout applies to all profiles on this Mac. Hidden destinations remain in **Go** and their shortcuts still work.
+
 The sidebar shows the current section and its keyboard shortcut. When it’s open, Velvet hides the matching Netflix tabs and search controls. Notifications, profiles and catalogue filters remain available. Collapse the sidebar to restore the full Netflix header. By default the sidebar closes when a title starts and returns to its previous position when you leave the player.
 
 ### Search (⌘F)
 
 Typing matches local titles, collections, bookmarks and notes. Choose **Search Netflix** or press Return with no selection to submit a query. Use Down and the arrow keys to select a card, Return to open it and Escape to clear your selection. The poster grid combines library matches and the rendered Netflix results. Filter by format and available genres. Cards without a verified format stay in All. Opening a title can supply additional metadata. A listing opens native details over the grid. A direct watch link plays the title.
 
+During playback, typing also searches the current profile’s Discover rows already loaded on Home. Choose **+ Up Next** under a result to queue it without leaving your video. Return with no selection highlights the first result. Choose **Search Netflix…** and confirm to leave the video and search the full catalogue. The list of loaded titles stays in memory for this session.
+
 ### Universal Search (⌘K)
 
-Search titles, favourites, queues, collections, bookmarks, folders, notes and commands. Filter by films, episodes or bookmarks. Episode classification uses the episode menu and available title labels. Right-click a title to save or queue it. Use ↑ and ↓ to select, Return to run and Escape to close. Search text stays local until you choose **Search Netflix**. Right-click a recent search to remove it or clear the current profile’s suggestions.
+Click the magnifying glass beside Velvet or press ⌘K. Search titles, favourites, queues, collections, bookmarks, folders, notes and commands. Filter by films, episodes or bookmarks. Episode classification uses the episode menu and available title labels. Right-click a title to save or queue it. Use ↑ and ↓ to select, Return to run and Escape to close. Search text stays local until you choose **Search Netflix**. Right-click a recent search to remove it or clear the current profile’s suggestions.
 
 ## Library and queue
 
@@ -48,7 +62,7 @@ Use **Play Next** and **Play Last** to move an item, drag to reorder the unfilte
 
 ### Bookmarks (⌘B)
 
-Save a scene during playback or while paused. The time is captured when the sheet opens. Name it or accept the timestamp. Add notes and a folder if you like. Search across titles, names, notes and folders in Bookmarks. Find scenes in **Library → Bookmarks** or with ⌘K and use the row menu to edit or delete them. The app checks the title and duration before using Netflix’s timeline or an already buffered segment. If Netflix cannot seek, the app displays the saved time for manual navigation.
+Save a scene during playback or while paused. The time is captured when the sheet opens. Name it or accept the timestamp. Add notes and a folder if you like. Search across titles, names, notes and folders in Bookmarks. Find scenes in **Library → Bookmarks** or with ⌘K and use the row menu to edit or delete them. Choose **Undo** or press **⌘Z** in Bookmarks to restore the most recently deleted scene, notes and folder before leaving the section or changing another bookmark. The app checks the title and duration before using Netflix’s timeline or an already buffered segment. If Netflix cannot seek, the app displays the saved time for manual navigation.
 
 ## Episodes, audio and subtitles
 
@@ -96,7 +110,7 @@ The window title follows the movie or episode when Netflix supplies it. With **S
 
 ### Sleep timer
 
-During a title, open **Playback → Sleep Timer** and select 15, 30, 45, 60 or 90 minutes, or the end of the current episode. Reopen this menu to check the remaining time or cancel. The timer pauses by default. Optional quit applies to a countdown or confirmed end of playback. If Netflix advances during the credits without an explicit end, the app tries to pause the next episode and stays open. Manually switching titles near the credits can also trigger this pause.
+During a title, open **Playback → Sleep Timer** and select 15, 30, 45, 60 or 90 minutes, or the end of the current episode. Reopen this menu to check the remaining time, choose **Add 15 Minutes** or cancel. Each extension adds to the time left. End of Current Episode stays tied to the episode. The timer pauses by default. Optional quit applies to a countdown or confirmed end of playback. If Netflix advances during the credits without an explicit end, the app tries to pause the next episode and stays open. Manually switching titles near the credits can also trigger this pause.
 
 ### Recovery
 
@@ -124,7 +138,7 @@ Change six playback and privacy shortcuts in **Settings → Interface**. The edi
 | ⇧⌘S | Toggle subtitles |
 | ⌘L | Open a Netflix watch or title link without tracking parameters |
 | ⌘/ | Show keyboard shortcuts |
-| ⌘F | Open native Search. Press Return to submit or open a selection. |
+| ⌘F | Open Search. During playback, Return selects a match before opening it. |
 | ⌘1 through ⌘7 | Browse Netflix, Series, Films, New & Popular, Games, Languages and My List |
 | ⌘[ and ⌘] | Back and forward |
 | ⌘R | Reload the current page |

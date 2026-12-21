@@ -39,6 +39,19 @@ final class SleepTimer: ObservableObject {
         tick()
     }
 
+    var canExtend: Bool {
+        guard let deadline else { return false }
+        return deadline > now()
+    }
+
+    func addFifteenMinutes() {
+        guard let deadline else { return }
+        guard deadline > now() else { expire(); return }
+        countdown?.cancel()
+        self.deadline = deadline + .seconds(15 * 60)
+        tick()
+    }
+
     private func tick() {
         guard let deadline else { return }
         let seconds = now().duration(to: deadline) / .seconds(1)
@@ -150,6 +163,9 @@ struct SleepTimerMenu: View {
             Button("End of Current Episode", action: timer.endAfterEpisode)
                 .disabled(!timer.canStart)
             Divider()
+            if timer.canExtend {
+                Button("Add 15 Minutes", action: timer.addFifteenMinutes)
+            }
             Toggle("Quit After Sleep Timer", isOn: $quitAfterSleepTimer)
             if timer.endsWithEpisode || timer.remainingMinutes != nil {
                 Button("Cancel Sleep Timer", action: timer.cancel)

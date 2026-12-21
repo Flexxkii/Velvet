@@ -130,6 +130,56 @@ struct NetflixSearchTests {
         #expect(combined.first?.matches(.films, genre: "") == true)
     }
 
+    @Test func discoverMatchesOnlyCurrentProfileAndDeduplicatesQueueEntries() throws {
+        let home = HomeState()
+        let card = DiscoverRow.Card(path: "/title/12", name: "Planète bleue", artwork: "")
+        let other = DiscoverRow.Card(path: "/watch/13", name: "Planète bleue 2", artwork: "")
+        let invalid = DiscoverRow.Card(path: "/watch/bad", name: "Planète bleue", artwork: "")
+        home.store([DiscoverRow(name: "New", items: [card, invalid]),
+                    DiscoverRow(name: "Popular", items: [card, other])], profile: "a")
+        func matches(_ owner: String?) -> [SearchHit] {
+            SearchHit.discovered(" BLEUE  planète ", in: home, profile: owner)
+        }
+        #expect(matches(nil).isEmpty)
+        #expect(matches("b").isEmpty)
+        #expect(SearchHit.discovered(" ", in: home, profile: "a").isEmpty)
+        #expect(SearchHit.discovered("Popular", in: home, profile: "a").isEmpty)
+        let hits = matches("a")
+        #expect(hits.map(\.id) == [card.path, other.path])
+        var library = PersonalLibrary()
+        let first = try #require(hits.first)
+        #expect(!first.local)
+        library.enqueue(first.item, at: .last)
+        let local = SearchHit.library("bleue", titles: [], bookmarks: [], personal: library)
+        let combined = SearchHit.combine(hits, local: local)
+        #expect(combined.map(\.id) == [card.path, other.path])
+        #expect(combined.filter { $0.matches(.library, genre: "") }.map(\.id) == [card.path])
+        home.reset()
+        #expect(matches("a").isEmpty)
+    }
+
+    @Test func playbackFiltersUseOnlyAvailablePreviewMetadataForThisProfile() throws {
+        let home = HomeState()
+        let card = DiscoverRow.Card(path: "/title/12", name: "Stone", artwork: "")
+        let row = DiscoverRow(name: "New", items: [card])
+        home.store([row], profile: "a")
+        let request = PreviewRequest(item: try #require(card.item), profile: "a", play: false)
+        let info = PreviewInfo(description: "", year: "", length: "", maturity: "", artwork: "",
+                               season: "", watchPath: "", formats: [], genres: ["Adventure"], format: "film",
+                               canChoose: false, canPlay: true, resume: false, episodes: [])
+        home.storePreview(info, request: request)
+        let hits = SearchHit.discovered("Stone", in: home, profile: "a")
+        #expect(hits.first?.matches(.films, genre: "Adventure") == true)
+        #expect(SearchHit.scopes(for: hits, watching: true, genre: "") == [.all, .films, .library])
+        #expect(SearchHit.scopes(for: hits, watching: true, genre: "Drama") == [.all, .library])
+        home.store([row], profile: "b")
+        let unverified = SearchHit.discovered("Stone", in: home, profile: "b")
+        #expect(unverified.count == 1)
+        #expect(unverified.first?.genres.isEmpty == true)
+        #expect(SearchHit.scopes(for: unverified, watching: true, genre: "") == [.all, .library])
+        #expect(SearchHit.scopes(for: unverified, watching: false, genre: "") == SearchHit.Scope.allCases)
+    }
+
     @Test func draftChangesNeverCreateARequestAndInvalidateEarlierResults() throws {
         let session = NetflixSearchSession()
         let card = SearchHit(item: SavedTitle(path: "/title/4", name: "Rock"))
