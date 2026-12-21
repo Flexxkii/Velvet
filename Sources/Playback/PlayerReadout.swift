@@ -19,12 +19,18 @@ package enum PlayerReadout {
         const skipButton = forward => document.querySelector(forward
             ? '[data-uia="control-forward10"],button[aria-label="Seek forward" i]'
             : '[data-uia="control-back10"],button[aria-label="Seek back" i]');
-        const blocked = video?.seeking || video?.error || pending?.error ||
-            [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [data-uia="player-error"]')].some(visible);
+        const playerObstructed = () => [...document.querySelectorAll(
+            '[role="dialog"],[role="alertdialog"],[data-uia="player-error"],' +
+            'input[type="email"],input[name="email" i],input[type="password"],input[autocomplete~="username"],' +
+            'input[autocomplete~="current-password"],form[action*="/login"],[data-uia="login-form"],' +
+            '.profiles-gate-container,[data-uia="profiles-gate"],[data-uia="profile-gate"],' +
+            '[data-uia="profile-gate-container"],[data-uia="profiles-gate-container"]'
+        )].some(visible);
+        const blocked = video?.seeking || video?.error || pending?.error || playerObstructed();
         """#
 
     // Commands share one implementation for the menu, media keys, keyboard and Mini Player.
-    private static let perform = #"""
+    static let perform = #"""
         if (!video || location.pathname !== expectedPath) return false;
         if (action === 'forward' || action === 'backward') {
             if (blocked || !Number.isFinite(video.duration)) return false;
@@ -68,7 +74,88 @@ package enum PlayerReadout {
         return true;
         """#
 
-    package static let transport = player + "\n" + perform
+    // A streaming player can evict the segment behind the playhead. If
+    // there's no usable time slider, let Netflix's transport fetch that
+    // segment and only fine-tune the position inside confirmed buffered data.
+    static let stepSeek = #"""
+        const stepSeek = async (target, valid) => {
+            const allowed = () => valid() && video.isConnected && visible(video) && !video.error &&
+                !video.ended && location.pathname === expectedPath && !playerObstructed();
+            const buffered = () => {
+                if (video.seeking) return false;
+                for (let i = 0; i < video.buffered.length; i++) {
+                    if (video.buffered.start(i) <= target && target < video.buffered.end(i)) {
+                        video.currentTime = target;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const waitFor = async (condition, timeout) => {
+                const deadline = performance.now() + timeout;
+                while (allowed()) {
+                    if (condition()) return true;
+                    if (performance.now() >= deadline) break;
+                    await new Promise(resolve => setTimeout(resolve, 40));
+                }
+                return false;
+            };
+            for (let count = 0; count < 3 && allowed(); count++) {
+                if (video.seeking) return false;
+                const origin = video.currentTime;
+                if (Math.abs(origin - target) < 1 || buffered()) return true;
+                const forward = target > origin;
+                if (forward && target - origin < 9) break;
+                const step = async action => {
+                    \#(perform)
+                };
+                if (!await step(forward ? 'forward' : 'backward')) return false;
+                const moved = () => !video.seeking && (forward ? video.currentTime > origin + 5 :
+                    video.currentTime < origin - 5 || video.currentTime < 1);
+                if (!await waitFor(moved, 2500)) return false;
+                const expected = Math.max(0, Math.min(video.duration, origin + (forward ? 10 : -10)));
+                if (Math.abs(video.currentTime - expected) > 2.5) return false;
+            }
+            return await waitFor(() => !video.seeking && (Math.abs(video.currentTime - target) < 1 || buffered()), 2000);
+        };
+        """#
+
+    static let relativeSeek = #"""
+        \#(stepSeek)
+        const seekRelative = async delta => {
+            if (!video || blocked || video.ended || location.pathname !== expectedPath ||
+                !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime)) return false;
+            const skip = skipButton(delta > 0);
+            if (skip && visible(skip) && skip.closest(':disabled,[disabled],[aria-disabled="true"],[inert]')) return false;
+            const target = Math.max(0, Math.min(video.currentTime + delta, video.duration - 0.01));
+            const seek = async (seconds, length, fallback) => {
+                \#(sceneSeek)
+            };
+            for (let i = 0; i < video.buffered.length; i++) {
+                if (video.buffered.start(i) <= target && target < video.buffered.end(i))
+                    return await seek(target, video.duration, true);
+            }
+            const result = await seek(target, video.duration, false);
+            if (result !== false) return result;
+            const listener = new AbortController();
+            for (const kind of ['keydown', 'pointerdown', 'click'])
+                window.addEventListener(kind, e => { if (e.isTrusted) listener.abort(); },
+                                        {capture:true, signal:listener.signal});
+            try {
+                return await stepSeek(target, () => !listener.signal.aborted);
+            } finally { listener.abort(); }
+        };
+        """#
+
+    package static let transport = #"""
+        \#(player)
+        if ((action === 'backward' || action === 'forward') &&
+            typeof interval === 'number' && [5,15,30].includes(interval)) {
+            \#(relativeSeek)
+            return await seekRelative(action === 'forward' ? interval : -interval);
+        }
+        \#(perform)
+        """#
 
     // Only restore an interrupted video if the new player has the same path,
     // a matching running time and an already buffered segment.

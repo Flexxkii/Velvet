@@ -6,9 +6,13 @@ extension PlayerReadout {
         if (!video || blocked || video.ended || location.pathname !== expectedPath ||
             !Number.isFinite(video.duration) || Math.abs(video.duration - length) > 2 ||
             !Number.isFinite(seconds) || seconds < 0 || seconds >= video.duration) return false;
-        const slider = () => [...document.querySelectorAll(
-            '[role="slider"][aria-label*="time" i],[data-uia="timeline"],.watch-video--timeline,.watch-video--scrubber-container'
-        )].find(el => visible(el) && el.getBoundingClientRect().width > innerWidth * .4);
+        const slider = () => {
+            const controls = '[role="slider"][aria-label*="time" i],[role="slider"][aria-valuemax],input[type="range"][aria-label*="time" i]';
+            const containers = '[data-uia="timeline"],.watch-video--timeline,.watch-video--scrubber-container,.scrubber-bar';
+            const usable = el => visible(el) && el.getBoundingClientRect().width > innerWidth * .4;
+            return [...document.querySelectorAll(controls)].find(usable) ||
+                [...document.querySelectorAll(containers)].find(usable);
+        };
         const listener = new AbortController();
         const interrupt = event => { if (event.isTrusted) listener.abort(); };
         for (const kind of ['keydown','pointerdown','click'])
@@ -26,7 +30,8 @@ extension PlayerReadout {
             if (!video.isConnected || !visible(video) || video.ended ||
                 video.error || video.seeking || location.pathname !== expectedPath ||
                 !Number.isFinite(video.duration) || Math.abs(video.duration - length) > 2 ||
-                [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[data-uia="player-error"]')].some(visible))
+                (typeof replayToken === 'string' && (video.iNetflixReplay?.token !== replayToken || video.iNetflixReplay.interrupted)) ||
+                playerObstructed())
                 return false;
             const timeline = slider();
             if (timeline && !preferBuffer) {
@@ -36,7 +41,8 @@ extension PlayerReadout {
                 const x = rect.left + rect.width * (getComputedStyle(timeline).direction === 'rtl' ? 1 - fraction : fraction);
                 const y = rect.top + rect.height / 2;
                 const target = document.elementFromPoint(x,y);
-                if (!target || !timeline.contains(target) || target.closest('button,a')) return false;
+                if (!target || !timeline.contains(target) || target.closest('a') ||
+                    (target.closest('button') && target.closest('button') !== timeline)) return false;
                 const events = ['pointermove','mousemove','pointerdown','mousedown','pointerup','mouseup','click'];
                 for (const type of events) {
                     const EventType = type.startsWith('pointer') ? PointerEvent : MouseEvent;

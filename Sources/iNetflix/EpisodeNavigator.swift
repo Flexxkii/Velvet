@@ -7,6 +7,7 @@ import WebKit
 struct EpisodeNavigator: View {
     @ObservedObject var browser: Browser
     @ObservedObject var session: PlaybackSession
+    @ObservedObject var history: WatchHistory
     @Environment(\.dismiss) private var dismiss
     @State private var token = UUID().uuidString
     @State private var document: Int
@@ -20,9 +21,10 @@ struct EpisodeNavigator: View {
         case open, seasons, season(String), play(EpisodeReadout.Episode), previous, next, netflix
     }
 
-    init(browser: Browser, session: PlaybackSession) {
+    init(browser: Browser, session: PlaybackSession, history: WatchHistory) {
         self.browser = browser
         self.session = session
+        self.history = history
         _path = State(initialValue: browser.url?.path ?? "")
         _document = State(initialValue: browser.document)
     }
@@ -137,11 +139,24 @@ struct EpisodeNavigator: View {
                     Text("Choose an episode in Netflix’s own menu.").foregroundStyle(.secondary)
                 }
                 ForEach(menu.episodes) { episode in
-                    if episode.current || !episode.enabled {
-                        row(episode)
-                    } else {
-                        Button { request = .play(episode) } label: { row(episode) }
-                            .buttonStyle(.plain)
+                    HStack {
+                        if episode.current || !episode.enabled {
+                            row(episode)
+                        } else {
+                            Button { request = .play(episode) } label: { row(episode) }
+                                .buttonStyle(.plain)
+                        }
+                        if history.recognized, episode.enabled || episode.current,
+                           let item = savedTitle(for: episode, season: menu.season) {
+                            let queued = history.personal.queue.contains { $0.id == item.id }
+                            Menu {
+                                QueueActions(history: history, item: item)
+                            } label: {
+                                Label("Queue " + episode.title, systemImage: queued ? "checkmark.circle.fill" : "plus.circle")
+                                    .labelStyle(.iconOnly)
+                            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .help(queued ? "In Up Next" : "Add to Up Next")
+                        }
                     }
                 }
             }
@@ -150,6 +165,21 @@ struct EpisodeNavigator: View {
                 if let current = menu.episodes.first(where: \.current) { proxy.scrollTo(current.id, anchor: .center) }
             }
         }
+    }
+
+    private func savedTitle(for episode: EpisodeReadout.Episode, season: String) -> SavedTitle? {
+        let series = session.title?.components(separatedBy: " · ").first ?? "Netflix"
+        let name = [series, season, "E\(episode.number)", episode.title].filter { !$0.isEmpty }.joined(separator: " · ")
+        var item = SavedTitle(path: episode.current ? path : episode.watchPath ?? path, name: String(name.prefix(512)),
+                              artwork: history.titles.first { $0.id == path }?.artwork)
+        if episode.current { item.duration = session.reading.duration }
+        else {
+            if let minutes = episode.minutes, minutes > 0 { item.duration = Double(minutes) * 60 }
+            if episode.watchPath == nil {
+                item.episode = EpisodeReference(season: season, number: episode.number, title: episode.title)
+            }
+        }
+        return item.valid ? item : nil
     }
 
     private func row(_ episode: EpisodeReadout.Episode) -> some View {

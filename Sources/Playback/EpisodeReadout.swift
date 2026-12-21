@@ -4,6 +4,8 @@ package struct EpisodeReadout: Decodable {
         package let number: String
         package let title: String
         package let summary: String
+        package let watchPath: String?
+        package let minutes: Int?
         package let current: Bool
         package let enabled: Bool
     }
@@ -281,7 +283,13 @@ package struct EpisodeReadout: Decodable {
                 lines.filter(s => s !== number && s !== title).join(' ')).replace(/^Now Playing\b\s*/i, '').slice(0, 800);
             const current = row.matches(selected) || !!find(selected, row) ||
                 Array.from(row.querySelectorAll('a[href]')).some(a => rendered(a) && a.origin === location.origin && a.pathname === expectedPath);
-            return {id: JSON.stringify([name,number,title]), number,title,summary,current,enabled:enabled(row)};
+            // A card can omit its link. Do not equate catalogue or season IDs with watch IDs.
+            const links = [row, ...row.querySelectorAll('a[href]')].filter(a => rendered(a) &&
+                a.matches('a[href]') && a.origin === location.origin && /^\/watch\/\d{1,16}$/.test(a.pathname));
+            const watchPath = links.length === 1 ? links[0].pathname : undefined;
+            const length = lines.find(line => /^\d{1,3}\s*(m|min)$/i.test(line));
+            const minutes = length ? parseInt(length,10) : undefined;
+            return {id: JSON.stringify([name,number,title]), number,title,summary,current,watchPath,minutes,enabled:enabled(row)};
         });
         if (action === 'open' && !episodes.some(ep => ep.current)) {
             const title = text(find('[data-uia="video-title"]'));

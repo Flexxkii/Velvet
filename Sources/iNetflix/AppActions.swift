@@ -2,7 +2,7 @@ import Playback
 import SwiftUI
 
 enum AppSheet: String, Identifiable {
-    case link, shortcuts, palette, episodes, newCollection, addQueue, languages, bookmark
+    case link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
     var id: String { rawValue }
 }
 
@@ -26,7 +26,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
             if browser.canShowInfo && !controls.fullScreen {
                 add(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player", "pip", #selector(mini))
             }
-        } else if history.recent != nil {
+        } else if !history.privateViewing, history.recent != nil {
             add("Continue Watching", "play.circle", #selector(resume))
         }
         add("Search Netflix", "magnifyingglass", #selector(search))
@@ -52,7 +52,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
     }
     @objc private func mini() { reveal(); controls?.toggleMiniPlayer() }
     @objc private func search() { reveal(); controls?.focusSearch() }
-    @objc private func home() { reveal(); browser?.open(.home) }
+    @objc private func home() { reveal(); if controls?.miniPlayer == true { controls?.toggleMiniPlayer() }; browser?.showLibrary(.home) }
 
     func applicationWillTerminate(_ notification: Notification) { history.save() }
 }
@@ -104,10 +104,11 @@ struct ShortcutSheet: View {
         ("Volume", "↓  ↑"), ("Mute", "M"), ("Full screen", "F"),
         ("Mini Player", "⇧⌘M"), ("Playback information", "⌘I"),
         ("Immersive playback", "⇧⌘I"), ("Episodes", "⌘E"), ("Add bookmark", "⌘B"),
+        ("Smart Replay", "⇧⌘R"), ("Private Viewing", "⇧⌘P"),
         ("Audio & subtitles", "⇧⌘A"), ("Toggle subtitles", "⇧⌘S")
     ]
     private let window = [
-        ("Quick Actions", "⌘K"), ("Search", "⌘F"), ("Open Netflix link", "⌘L"), ("Go to section", "⌘1–7"),
+        ("Universal Search", "⌘K"), ("Home", "⌘0"), ("Search", "⌘F"), ("Open Netflix link", "⌘L"), ("Go to section", "⌘1–7"),
         ("Back or forward", "⌘[  ⌘]"), ("Reload", "⌘R"), ("Keep on top", "⇧⌘T"),
         ("Minimize", "⌘M"), ("Settings", "⌘,")
     ]

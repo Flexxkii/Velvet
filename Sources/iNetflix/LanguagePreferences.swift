@@ -188,6 +188,15 @@ final class LanguageController {
         perform("menu", browser: browser, path: path)
     }
 
+    // A user-requested replay owns the subtitle choice for this viewing.
+    // Prevent a pending automatic profile restore from racing it.
+    func beginReplay(path: String, profileKey: String?, title: String?) -> LanguageChoice {
+        handledPath = path
+        waiting = nil
+        request += 1
+        return LanguageChoice(profileKey: profileKey, title: title, defaults: defaults)
+    }
+
     func toggleSubtitles(browser: Browser, profileKey: String?, title: String? = nil) {
         guard let path = activePath(browser) else { return }
         let choice = LanguageChoice(profileKey: profileKey, title: title, defaults: defaults)

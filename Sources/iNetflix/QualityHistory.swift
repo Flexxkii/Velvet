@@ -33,6 +33,7 @@ struct Reading: Equatable {
     let height: Int?
     let state: String?
     let playingVideo: Bool
+    let seeking: Bool
     let title: String?
     let position: Double?
     let duration: Double?
@@ -54,6 +55,7 @@ struct Reading: Equatable {
         default: state = stats?.renderingState
         }
         playingVideo = data["state"] == "Playing"
+        seeking = data["seeking"] != nil
         let label = data["title"]?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
         title = label.isEmpty ? nil : label
 
@@ -100,12 +102,17 @@ struct Reading: Equatable {
             value.wholeMatch(of: /(?:hvc1|hev1)(?:\.[abc]?[0-9]{1,2}\.[0-9a-f]{1,8}\.[lh][0-9]{1,3}(?:\.[0-9a-f]{1,2}){0,6})?/) != nil
     }
 
+    var knownCodec: String? {
+        guard let codec = stats?.codec, stats?.isDolbyVision == true || Self.knownVideoCodec(codec) else { return nil }
+        return codec
+    }
+
     // The panel, Copy and Export use typed fields. Never include the raw report,
     // title, timeline, arbitrary codec strings or other page metadata.
     var measurements: [(name: String, value: String)] {
         var rows: [(String, String)] = []
         if stats?.isDolbyVision == true { rows.append(("Format", "Dolby Vision")) }
-        if let codec = stats?.codec, stats?.isDolbyVision == true || Self.knownVideoCodec(codec) {
+        if let codec = knownCodec {
             rows.append(("Video codec", codec))
         }
         if let kbps = stats?.videoKbps { rows.append(("Video bitrate", megabits(Double(kbps)))) }
@@ -180,7 +187,7 @@ struct QualityHistory: Equatable {
     private var bitrateSum = 0.0
     private var bitrateSamples = 0
     private var playingSamples = 0
-    private var previousFrames: FrameCounts?
+    private(set) var diagnostics = QualityDiagnostics()
     private var frameIntervals = 0
     private var intervalsWithDrops = 0
 
@@ -213,7 +220,8 @@ struct QualityHistory: Equatable {
 
     /// Attribute each interval to its last observed state. Only a transition
     /// from active playback can begin a rebuffer, never a seek or a resume.
-    mutating func observe(state: String?, at now: TimeInterval, blocked: Bool, reading: Reading? = nil) {
+    mutating func observe(state: String?, at now: TimeInterval, blocked: Bool, reading: Reading? = nil,
+                          window: QualityWindow = .window) {
         let previous = lastObservation ?? now
         guard now.isFinite, now >= previous else { return }
         lastObservation = now
@@ -224,7 +232,7 @@ struct QualityHistory: Equatable {
         case .inactive: break
         }
 
-        if blocked || state == "Paused" || state == "Ended" || state == "Stopped" {
+        if blocked || reading?.seeking == true || state == "Paused" || state == "Ended" || state == "Stopped" {
             phase = .inactive
         } else if state == "Playing" {
             if timeToFirstPlayback == nil { timeToFirstPlayback = startupDuration }
@@ -242,18 +250,18 @@ struct QualityHistory: Equatable {
         // Never bridge a missing poll or a long gap with a frame delta or
         // a sustained-drop timer. The sampler normally runs once per second.
         let continuous = reading != nil && timeline.last?.time == previous && now - previous <= 2.5
-        if !continuous {
-            previousFrames = nil
-            dropMonitor = QualityDropMonitor()
+        if !continuous { dropMonitor = QualityDropMonitor() }
+        if let reading {
+            let result = diagnostics.observe(reading, window: window, playing: phase == .playing,
+                                             interval: continuous ? now - previous : nil)
+            if result.seek { dropMonitor = QualityDropMonitor() }
+            record(reading, at: now, previous: continuous && !result.seek ? timeline.last : nil, dropped: result.drops)
         }
-        if let reading { record(reading, at: now, previous: continuous ? timeline.last : nil) }
     }
 
-    private mutating func record(_ reading: Reading, at now: TimeInterval, previous: Sample?) {
+    private mutating func record(_ reading: Reading, at now: TimeInterval, previous: Sample?, dropped: Int?) {
         let resolution = phase == .playing ? reading.resolution : nil
         let bitrate = phase == .playing ? reading.stats?.videoKbps : nil
-        let frames = phase == .playing ? reading.frames : nil
-        var dropped: Int?
         if phase == .playing {
             playingSamples += 1
             if reading.stats?.isDolbyVision == true { confirmedDolbyVision = true }
@@ -271,19 +279,11 @@ struct QualityHistory: Equatable {
                 bitrateSum += Double(bitrate)
                 peakVideoKbps = max(peakVideoKbps ?? bitrate, bitrate)
             }
-            // Counters can reset or switch sources when Netflix diagnostics
-            // open. Never assign a multi-sample jump to one interval.
-            if let frames, let previousFrames, previousFrames.source == frames.source,
-               frames.total > previousFrames.total {
-                let delta = frames.dropped - previousFrames.dropped
-                if (0...(frames.total - previousFrames.total)).contains(delta) {
-                    dropped = delta
-                    frameIntervals += 1
-                    if delta > 0 { intervalsWithDrops += 1 }
-                }
+            if let dropped {
+                frameIntervals += 1
+                if dropped > 0 { intervalsWithDrops += 1 }
             }
         }
-        previousFrames = frames
         let sample = Sample(time: now, width: resolution == nil ? nil : reading.width,
                             height: resolution == nil ? nil : reading.height, videoKbps: bitrate,
                             rebuffering: phase == .rebuffering ? true : phase == .playing ? false : nil,
@@ -309,16 +309,26 @@ struct QualityHistory: Equatable {
         func seconds(_ duration: TimeInterval) -> String {
             duration.formatted(.number.precision(.fractionLength(0...1))) + " s"
         }
-        return [
+        var rows = [
             ("Time to first playback", seconds(timeToFirstPlayback)),
             ("Time to 4K", timeTo4K.map(seconds) ?? "Not observed"),
+            ("Time in 4K", diagnostics.fourKSeconds.map(seconds) ?? "Unavailable")
+        ]
+        if confirmedDolbyVision || diagnostics.dolbySeconds != nil {
+            rows.append(("Confirmed Dolby Vision time", diagnostics.dolbySeconds.map(seconds) ?? "Unavailable"))
+        }
+        rows += [
+            ("Drops during playback", diagnostics.playbackFrames.summary),
+            ("Drops around seeks", diagnostics.seekFrames.summary),
             ("Resolution changes", resolutions.isEmpty ? "Unavailable" : resolutionChanges.formatted()),
+            ("Bitrate changes", bitrateSamples == 0 ? "Unavailable" : diagnostics.bitrateChanges.formatted()),
             ("Average video bitrate", averageVideoKbps.map(megabits) ?? "Unavailable"),
             ("Peak video bitrate", peakVideoKbps.map { megabits(Double($0)) } ?? "Unavailable"),
             ("Bitrate samples", "\(bitrateSamples.formatted()) of \(playingSamples.formatted())"),
             ("Rebuffers", rebufferCount.formatted()),
             ("Rebuffer time", seconds(rebufferDuration))
         ]
+        return rows
     }
 
     var hasMeasurements: Bool {
@@ -340,6 +350,13 @@ struct QualityHistory: Equatable {
             lines += timings.map { "\($0.name)\t\($0.value)" }
             lines.append("Time to 4K starts at first playback and excludes observed pauses and seeks.")
             lines.append("Bitrates and resolution changes use available playing samples only.")
+            lines.append(QualityDiagnostics.durationHelp)
+            lines.append(QualityDiagnostics.frameHelp)
+            for (name, events) in [("Window transitions", diagnostics.transitions), ("Stream changes", diagnostics.changes)]
+                where !events.isEmpty {
+                lines.append("\n\(name) (last \(events.count), oldest first)")
+                lines += events.map { "\($0.name)\t\($0.detail)" }
+            }
             if !resolutions.isEmpty {
                 lines.append("\nLast \(resolutions.count) played resolutions (oldest first)")
                 lines += resolutions

@@ -4,7 +4,7 @@ import Playback
 extension Catalogue {
     var name: String {
         switch self {
-        case .home: "Home"
+        case .home: "Browse Netflix"
         case .series: "Series"
         case .films: "Films"
         case .popular: "New & Popular"
@@ -16,7 +16,7 @@ extension Catalogue {
 
     var symbol: String {
         switch self {
-        case .home: "house"
+        case .home: "rectangle.stack.fill"
         case .series: "tv"
         case .films: "film"
         case .popular: "flame"
@@ -58,9 +58,9 @@ struct Sidebar: View {
                     .accessibilityHidden(true)
                 Text("iNetflix").font(.system(.title2, design: .rounded, weight: .bold))
                 Spacer()
-                Button("Quick Actions", systemImage: "command") { browser.sheet = .palette }
+                Button("Universal Search", systemImage: "command") { browser.sheet = .palette }
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .help("Quick Actions (⌘K)")
+                    .help("Universal Search (⌘K)")
             }
             .padding(.horizontal, 14).padding(.top, 8)
 
@@ -69,7 +69,9 @@ struct Sidebar: View {
                 .padding(.top, 12).padding(.bottom, 8)
 
             List(selection: selection) {
-                Section("Browse") {
+                Section("Discover") {
+                    itemLabel("Home", symbol: "house", shortcut: "⌘0", selected: browser.library == .home)
+                        .tag(Destination.local(.home))
                     ForEach(Catalogue.allCases.filter { $0 != .library }) { item in
                         row(item)
                     }
@@ -104,6 +106,13 @@ struct Sidebar: View {
             .scrollContentBackground(.hidden)
 
             Divider().padding(.horizontal, 16)
+            Button { history.setPrivate(!history.privateViewing) } label: {
+                itemLabel("Private Viewing", symbol: history.privateViewing ? "eye.slash.fill" : "eye.slash",
+                          shortcut: history.privateViewing ? "On" : nil, selected: history.privateViewing)
+                    .padding(.horizontal, 20).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.top, 6)
+                .help("Pause local viewing and search history. Netflix can still record activity.")
+                .accessibilityValue(history.privateViewing ? "On" : "Off")
             SettingsLink {
                 itemLabel("Settings", symbol: "gearshape", shortcut: "⌘,")
                     .padding(.horizontal, 20)
@@ -165,6 +174,7 @@ struct Sidebar: View {
                 .onSubmit {
                     guard let url = Catalogue.search(term) else { return }
                     searching = false
+                    history.recordSearch(term)
                     browser.load(url)
                 }
                 .onExitCommand {
@@ -199,8 +209,11 @@ struct NavigationCommands: Commands {
     @ObservedObject var controls: WindowControls
 
     @ObservedObject var timer: SleepTimer
-    let history: WatchHistory
+    @ObservedObject var history: WatchHistory
+    @AppStorage("skipBackward") private var backward = 10
+    @AppStorage("skipForward") private var forward = 10
     let session: PlaybackSession
+    @ObservedObject var menuBar: MenuBarController
 
     private var canPresent: Bool {
         browser.fullscreenState == .notInFullscreen && browser.sheet == nil && !controls.miniPlayer
@@ -218,7 +231,8 @@ struct NavigationCommands: Commands {
                 .disabled(browser.fullscreenState != .notInFullscreen)
         }
         CommandMenu("Go") {
-            Button("Quick Actions…") { browser.sheet = .palette }
+            Button("Home") { browser.showLibrary(.home) }.keyboardShortcut("0").disabled(!canPresent)
+            Button("Universal Search…") { browser.sheet = .palette }
                 .keyboardShortcut("k").disabled(!canPresent)
             ForEach(LibrarySection.allCases, id: \.self) { section in
                 Button(section.rawValue) { browser.showLibrary(section) }.disabled(!canPresent)
@@ -237,14 +251,24 @@ struct NavigationCommands: Commands {
             }
         }
         CommandMenu("Playback") {
+            Toggle("Private Viewing", isOn: Binding(get: { history.privateViewing }, set: history.setPrivate))
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Smart Replay") { session.startReplay(browser: browser, history: history) }
+                .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(!playerReady)
+            Divider()
             Button("Play or Pause") { browser.transport(.toggle) }
                 .disabled(!browser.isPlayer || browser.failure != nil || browser.library != nil)
             Group {
-                Button("Back 10 Seconds") { browser.transport(.backward) }
-                Button("Forward 10 Seconds") { browser.transport(.forward) }
+                Button("Back \(SkipInterval.valid(backward)) Seconds") { browser.transport(.backward) }
+                Button("Forward \(SkipInterval.valid(forward)) Seconds") { browser.transport(.forward) }
                 Button("Mute or Unmute") { browser.transport(.mute) }
             }
             .disabled(!browser.isPlayer || browser.failure != nil || browser.library != nil)
+            if menuBar.enabled || menuBar.showing {
+                Button(menuBar.showing ? "Hide Menu Bar Controller" : "Show Menu Bar Controller", action: menuBar.toggle)
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
+                    .disabled(browser.sheet != nil || !browser.canShowInfo)
+            }
             SleepTimerMenu(timer: timer)
             Divider()
             Group {

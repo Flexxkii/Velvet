@@ -3,11 +3,12 @@ import SwiftUI
 import WebKit
 
 enum LibrarySection: Hashable {
-    case watching, queue, favourites, bookmarks, recent, collection(UUID)
+    case home, watching, queue, favourites, bookmarks, recent, collection(UUID)
     static let allCases: [Self] = [.watching, .queue, .favourites, .bookmarks, .recent]
 
     var rawValue: String {
         switch self {
+        case .home: "Home"
         case .watching: "Continue Watching"
         case .queue: "Up Next"
         case .favourites: "Favourites"
@@ -19,6 +20,7 @@ enum LibrarySection: Hashable {
 
     var icon: String {
         switch self {
+        case .home: "house"
         case .watching: "play.circle"
         case .queue: "text.line.first.and.arrowtriangle.forward"
         case .favourites: "heart"
@@ -33,7 +35,9 @@ extension WatchHistory {
     var folders: [String] { Set(bookmarks.compactMap(\.folder).filter { !$0.isEmpty }).sorted() }
 
     func play(_ item: SavedTitle, in browser: Browser) {
-        if let latest = titles.first(where: { $0.id == item.id }) { browser.resume(latest) }
+        if item.episode != nil {
+            browser.openEpisode(item, history: self)
+        } else if let latest = titles.first(where: { $0.id == item.id }) { browser.resume(latest) }
         else { browser.play(item) }
     }
 }
@@ -61,7 +65,7 @@ struct LibraryActions: View {
     let item: SavedTitle
 
     var body: some View {
-        action(.queue, "Add to Up Next", "Remove from Up Next")
+        QueueActions(history: history, item: item)
         action(.favourites, "Add to Favourites", "Remove from Favourites")
         if !history.personal.collections.isEmpty {
             Menu("Collections", systemImage: "folder") {
@@ -87,6 +91,7 @@ struct Library: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
     let section: LibrarySection
+    let concealed: Bool
     @State private var editing: SceneBookmark?
     @State private var renaming: TitleCollection?
     @State private var deleting = false
@@ -132,12 +137,15 @@ struct Library: View {
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 24).padding(.vertical, 16)
+            if section == .queue {
+                QueueSummary(history: history).padding(.horizontal, 24)
+            }
             Divider()
             content(entries).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.background)
-        .sheet(item: $editing) { SceneEditor(history: history, scene: $0, editing: true) }
-        .sheet(item: $renaming) { CollectionEditor(browser: browser, history: history, collection: $0) }
+        .sheet(item: $editing) { SceneEditor(history: history, scene: $0, editing: true).privacyCurtain(concealed) }
+        .sheet(item: $renaming) { CollectionEditor(browser: browser, history: history, collection: $0).privacyCurtain(concealed) }
         .onChange(of: history.profileKey) { editing = nil; renaming = nil; query = ""; folder = ""; deleting = false }
         .onChange(of: history.folders) { if !history.folders.contains(folder) { folder = "" } }
         .confirmationDialog("Delete this collection?", isPresented: $deleting) {

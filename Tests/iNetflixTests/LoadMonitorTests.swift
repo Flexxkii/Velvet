@@ -62,6 +62,32 @@ struct LoadMonitorTests {
         }
     }
 
+    @Test func startupAuthenticationAndHungReadsRequireManualAction() throws {
+        typealias Route = LoadMonitor.Route
+        #expect(Route(url: nil, document: 0) == .startup)
+        #expect(Route(url: nil, document: 1) == nil)
+        for path in ["/login", "/nl/login?next=abc", "/loginHelp", "/signup/step"] {
+            let url = try #require(URL(string: "https://www.netflix.com" + path))
+            #expect(Route(url: url, document: 1) == .authentication)
+        }
+        #expect(Route(url: URL(string: "https://example.org/login"), document: 1) == nil)
+        for route in [Route.authentication, .startup, .player] {
+            #expect(!route.permitsAutomaticRetry(document: 1, loading: false, confirmedBlank: true))
+            #expect(route.guidance(loading: true).contains("Check for a macOS Keychain prompt"))
+        }
+        let catalogue = Route.catalogue
+        #expect(!catalogue.permitsAutomaticRetry(document: 0, loading: false, confirmedBlank: true))
+        #expect(!catalogue.permitsAutomaticRetry(document: 1, loading: true, confirmedBlank: true))
+        #expect(!catalogue.permitsAutomaticRetry(document: 1, loading: false, confirmedBlank: false))
+        #expect(catalogue.permitsAutomaticRetry(document: 1, loading: false, confirmedBlank: true))
+        let start = ContinuousClock.now
+        var monitor = LoadMonitor()
+        monitor.begin(path: "/browse", now: start)
+        #expect(monitor.observe(.catalogue, limit: 1, now: start + .seconds(20)) == .countdown(5))
+        #expect(monitor.observe(.catalogue, limit: 0, now: start + .seconds(25)) == .offer)
+        #expect(monitor.observe(.catalogue, limit: 1, now: start + .seconds(26)) == .countdown(5))
+    }
+
     @Test(.timeLimit(.minutes(1))) func catalogueProbeDistinguishesRenderedPagesDialogsAndEmptyShells() async throws {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()
@@ -75,14 +101,18 @@ struct LoadMonitorTests {
         let deadline = ContinuousClock.now + .seconds(5)
         while view.isLoading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         try #require(!view.isLoading && view.url == base)
-        func probe(_ markup: String, path: String = "/browse") async throws -> String? {
+        func probe(_ markup: String, path: String = "/browse", auth: Bool = false) async throws -> String? {
             try await view.callAsyncJavaScript("document.querySelector('main').innerHTML = markup;\n" + LoadMonitor.catalogue,
-                arguments: ["markup": markup, "expectedPath": path], in: nil, contentWorld: .defaultClient) as? String
+                arguments: ["markup": markup, "expectedPath": path, "authentication": auth], in: nil, contentWorld: .defaultClient) as? String
         }
         #expect(try await probe("<div hidden>Title</div>") == "blank")
         #expect(try await probe("<h2>New releases</h2>") == "ready")
         #expect(try await probe("<p>No matches found</p>") == "ready")
         #expect(try await probe("<input>") == "blocked")
+        #expect(try await probe("<input type=password>", auth: true) == "blocked")
+        #expect(try await probe("<button>Continue</button>", auth: true) == "ready")
+        #expect(try await probe("<div data-uia=profiles-gate>Profiles</div>") == "blocked")
+        #expect(try await probe("<p>Loading</p>", auth: true) == "blank")
         #expect(try await probe("<div role=dialog>Choose a profile</div>") == "blocked")
         #expect(try await probe("", path: "/latest") == "other")
     }

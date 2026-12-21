@@ -29,12 +29,14 @@ struct QualityButton: View {
 }
 
 private struct PlaybackInfo: View {
-    private enum Section { case live, session, trends, compare }
+    private enum Section { case live, session, trends, events, compare }
+    private enum Events { case stream, windows }
 
     let reading: Reading
     let history: QualityHistory
     @State private var section = Section.live
     @State private var range = QualityRange.minute
+    @State private var events = Events.stream
     @State private var explainStability = false
     @State private var copyResult: String?
     @Environment(\.dismiss) private var dismiss
@@ -73,6 +75,7 @@ private struct PlaybackInfo: View {
                 Text("Live").tag(Section.live)
                 Text("Session").tag(Section.session)
                 Text("Trends").tag(Section.trends)
+                Text("Events").tag(Section.events)
                 Text("Compare").tag(Section.compare)
             }
             .labelsHidden()
@@ -109,9 +112,11 @@ private struct PlaybackInfo: View {
             switch section {
             case .live:
                 if !rows.isEmpty { measurements(rows) }
-                if reading.stats?.videoKbps == nil || reading.stats?.codec == nil {
-                    Text("For codec, bitrate and HDR details, close this panel, focus the player and press **⌃⌥⇧D**. Reopen with **⌘I**.")
+                if reading.stats?.videoKbps == nil || reading.knownCodec == nil {
+                    Text("Bitrate and codec need visible Netflix diagnostics. Close this panel, focus the player and press **⌃⌥⇧D**. Reopen with **⌘I**.")
                         .foregroundStyle(.secondary)
+                    Text("iNetflix confirms Dolby Vision from the video codec. HDR support alone cannot confirm the stream format.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             case .session:
                 HStack(alignment: .firstTextBaseline) {
@@ -132,13 +137,14 @@ private struct PlaybackInfo: View {
                 if history.timeToFirstPlayback != nil {
                     Divider()
                     measurements(history.timingMeasurements)
-                    if history.resolutionChanges > 0 {
-                        let prefix = history.resolutions.count > 3 ? "… → " : ""
-                        Text(prefix + history.resolutions.suffix(3).joined(separator: " → "))
-                            .font(.callout).help("Most recent played resolutions, oldest first")
-                    }
-                    Text("Time to 4K starts at first playback, excluding pauses and seeks. Bitrates use available playing samples.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Group {
+                        Text("Time to 4K starts at first playback, excluding pauses and seeks.")
+                        if history.diagnostics.dolbySeconds == nil {
+                            Text("Dolby Vision time needs two consecutive codec readings. Keep Netflix diagnostics visible to measure it.")
+                        }
+                        Text(QualityDiagnostics.durationHelp)
+                        Text(QualityDiagnostics.frameHelp)
+                    }.font(.caption).foregroundStyle(.secondary)
                 }
             case .trends:
                 Picker("Time range", selection: $range) {
@@ -159,6 +165,19 @@ private struct PlaybackInfo: View {
                     Text("Each \(range.rawValue) s interval shows minimum width and bitrate, any rebuffering and peak frame drops. Newest on the right. Gaps indicate missing data.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            case .events:
+                Picker("Event type", selection: $events) {
+                    Text("Stream changes").tag(Events.stream)
+                    Text("Window transitions").tag(Events.windows)
+                }.labelsHidden().pickerStyle(.menu)
+                .controlSize(.small)
+                if events == .stream {
+                    eventList(history.diagnostics.changes, empty: "No changes observed during playback.",
+                              hint: "Resolution and bitrate compare the latest available readings. Keep Netflix diagnostics visible to track bitrate.")
+                } else {
+                    eventList(history.diagnostics.transitions, empty: "Switch window modes during playback to compare quality.",
+                              hint: "Each row compares the samples before and after a mode change. Frame deltas require consecutive readings from the same source.")
+                }
             case .compare:
                 if let previous = history.previousSession {
                     comparison(previous)
@@ -170,6 +189,24 @@ private struct PlaybackInfo: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func eventList(_ items: [QualityDiagnostics.Event], empty: String, hint: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hint).font(.caption).foregroundStyle(.secondary)
+            if items.isEmpty {
+                Text(empty)
+            } else {
+                Text("Most recent first · Last \(items.count)").font(.caption.weight(.medium))
+                ForEach(items.reversed()) { item in
+                    Divider()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name).fontWeight(.medium)
+                        Text(item.detail).foregroundStyle(.secondary)
+                    }.font(.callout).accessibilityElement(children: .combine)
+                }
+            }
+        }
     }
 
     private func comparison(_ previous: QualityHistory.Summary) -> some View {
