@@ -2,6 +2,8 @@
 
 A local macOS prototype that opens Netflix's own player in a SwiftUI window using the system WKWebView. It tests whether Netflix delivers the same stream as Safari on this Mac. The app uses the default WebKit user agent and Netflix handles video selection and protected playback.
 
+The [live playback test](PLAYBACK.md) confirmed 3840 × 2160 Dolby Vision on the test Mac.
+
 ## Build and launch
 
 With Xcode selected and Swift 6.2 or newer, run the following from the project directory.
