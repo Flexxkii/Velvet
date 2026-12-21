@@ -14,6 +14,7 @@ final class WindowControls: NSObject, ObservableObject {
     var quietCinema: Bool { cinemaMode && defaults.bool(forKey: "cinemaQuiet") }
     @Published private(set) var minimized = false
     private(set) weak var window: NSWindow?
+    let fullScreenToolbar = FullScreenToolbar()
 
     private let defaults: UserDefaults
     private var beforePlayback: NavigationSplitViewVisibility?
@@ -145,6 +146,7 @@ final class WindowControls: NSObject, ObservableObject {
 
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
+        fullScreenToolbar.remove()
         cancelModeSwitch()
         changingSpace = false
         usingExistingSpace = false
@@ -167,6 +169,7 @@ final class WindowControls: NSObject, ObservableObject {
         self.window = window
         minimized = window.isMiniaturized
         fullScreen = window.styleMask.contains(.fullScreen)
+        if fullScreen { fullScreenToolbar.install(on: window) }
         for notification in [NSWindow.didEndLiveResizeNotification, NSWindow.didMoveNotification,
                              NSWindow.didResizeNotification, NSWindow.willCloseNotification,
                              NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
@@ -186,10 +189,12 @@ final class WindowControls: NSObject, ObservableObject {
             fadeVideo()
         case NSWindow.didEnterFullScreenNotification:
             changingSpace = false
+            fullScreenToolbar.install(on: window)
             revealVideo()
             if destination != nil { requestFullScreen(false, on: window) }
         case NSWindow.willExitFullScreenNotification:
             changingSpace = true
+            fullScreenToolbar.remove()
             fadeVideo()
         case NSWindow.didExitFullScreenNotification:
             changingSpace = false
@@ -204,6 +209,7 @@ final class WindowControls: NSObject, ObservableObject {
             saveFrame()
             snapAfterDrag(window)
         case NSWindow.willCloseNotification:
+            fullScreenToolbar.remove()
             cancelModeSwitch()
             pendingSnap?.cancel()
             displayRecovery?.cancel()
