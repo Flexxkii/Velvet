@@ -25,6 +25,8 @@ struct SkipIntervalPreferences: View {
             interval("Skip back", value: $backward)
             interval("Skip forward", value: $forward)
             interval("Smart Replay", value: $replay, fallback: 15)
+            Text("Press Smart Replay again during a replay to repeat the same segment.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -52,6 +54,7 @@ final class SmartReplay {
         let token = UUID().uuidString
         var segment: ClosedRange<Double>?
         var finishing = false
+        var repeating = false
 
         var arguments: [String: String] { ["expectedPath": path, "replayToken": token] }
 
@@ -65,14 +68,31 @@ final class SmartReplay {
     private weak var browser: Browser?
     private var active: Request?
     var isActive: Bool { active != nil }
+    var isSeeking: Bool { active.map { $0.segment == nil || $0.repeating } ?? false }
 
     func start(browser: Browser, session: PlaybackSession, profileKey: String?) {
-        guard active == nil else {
-            browser.showNotice("Smart Replay is already active.")
-            return
-        }
         guard let path = browser.requestedPath, browser.canShowInfo, browser.sheet == nil,
               !session.offline, !session.system.isLocked, !session.playerBlocked else { return }
+        if var request = active {
+            guard request.matches(browser), request.segment != nil, !request.finishing, !request.repeating else { return }
+            request.repeating = true
+            active = request
+            var arguments: [String: Any] = request.arguments
+            arguments["repeatSegment"] = true
+            browser.webView.callAsyncJavaScript(SmartReplayReadout.start, arguments: arguments,
+                                                in: nil, in: .defaultClient) { [weak self, weak browser, request] result in
+                guard let self, active?.token == request.token else { return }
+                active?.repeating = false
+                guard let browser, request.matches(browser) else { cancel(); return }
+                if case .success(let value) = result, let data = value as? [String: Any],
+                   data["captions"] as? String == "repeat" {
+                    browser.showNotice("Smart Replay · Repeating the same segment")
+                } else {
+                    browser.showNotice("Couldn’t repeat this segment. Check the player controls.")
+                }
+            }
+            return
+        }
         let request = Request(path: path, document: browser.document)
         guard request.matches(browser) else { return }
         self.browser = browser
@@ -106,15 +126,13 @@ final class SmartReplay {
                 browser.showNotice(message)
                 return
             }
+            active?.segment = from...end
             switch data["captions"] as? String {
             case "temporary", "shared":
-                active?.segment = from...end
                 browser.showNotice("Smart Replay · Subtitles on for this segment")
             case "on":
-                active = nil
                 browser.showNotice("Smart Replay · Subtitles already on")
             default:
-                active = nil
                 browser.showNotice("Replaying · Couldn’t confirm subtitles")
             }
         }
@@ -124,7 +142,7 @@ final class SmartReplay {
     func observe(browser: Browser, sample: Reading, blocked: Bool) {
         guard var request = active else { return }
         guard request.matches(browser) else { cancel(); return }
-        guard !blocked, !request.finishing, let segment = request.segment, let position = sample.position,
+        guard !blocked, !request.finishing, !request.repeating, let segment = request.segment, let position = sample.position,
               position >= segment.upperBound || position < segment.lowerBound - 2 || sample.state == "Ended" else { return }
         request.finishing = true
         active = request
@@ -147,7 +165,7 @@ final class SmartReplay {
     }
 
     func interruptStart() {
-        guard let request = active, request.segment == nil, let browser, request.matches(browser) else { return }
+        guard let request = active, request.segment == nil || request.repeating, let browser, request.matches(browser) else { return }
         browser.webView.callAsyncJavaScript(SmartReplayReadout.interrupt, arguments: request.arguments,
                                             in: nil, in: .defaultClient, completionHandler: nil)
     }

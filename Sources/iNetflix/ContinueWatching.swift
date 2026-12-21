@@ -1,4 +1,3 @@
-import CryptoKit
 import Playback
 import SwiftUI
 import WebKit
@@ -133,6 +132,10 @@ final class WatchHistory: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        ViewerPreferences(defaults: defaults).activate(nil)
+        if defaults.object(forKey: "launchDashboard") == nil && defaults.bool(forKey: "resumeAtLaunch") {
+            defaults.set(false, forKey: "launchDashboard")
+        }
         if let old = defaults.data(forKey: "recentTitles.v1"),
            let records = try? JSONDecoder().decode([String: RecentTitle].self, from: old) {
             if defaults.data(forKey: Self.key) == nil {
@@ -155,9 +158,10 @@ final class WatchHistory: ObservableObject {
 
     func select(profile: String?) {
         let name = profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let key = name.isEmpty ? nil : Data(SHA256.hash(data: Data(name.utf8))).base64EncodedString()
+        let key = name.isEmpty ? nil : ViewerPreferences.digest(name)
         guard key != profileKey else { return }
         save()
+        ViewerPreferences(defaults: defaults).activate(key)
         profileKey = key
         searches = []
         removedFromQueue = nil
@@ -243,6 +247,9 @@ final class WatchHistory: ObservableObject {
         personal = PersonalLibrary()
         privacy = ProfilePrivacy()
         lastProfile = nil
+        let prefs = ViewerPreferences(defaults: defaults)
+        prefs.erase()
+        prefs.activate(profileKey)
         defaults.removeObject(forKey: Self.privacyKey)
         defaults.removeObject(forKey: Self.bookmarkKey)
         defaults.removeObject(forKey: Self.personalKey)
@@ -428,6 +435,7 @@ final class WatchHistory: ObservableObject {
             verifiedName = nil
             if !page.loading, url.host == "www.netflix.com",
                let last = url.pathComponents.last?.lowercased(), ["login", "logout", "signout"].contains(last) {
+                browser.resetBrowsing()
                 signedOut()
             }
             return
@@ -444,24 +452,27 @@ final class WatchHistory: ObservableObject {
         guard !page.loading else { return }
         let deadline = ContinuousClock.now + .seconds(10)
         while !Task.isCancelled {
-            let profile = try? await browser.webView.evaluateJavaScript(
-                Self.profileScript, in: nil, contentWorld: .defaultClient) as? String
+            let evidence = try? await browser.webView.callAsyncJavaScript(
+                Self.profileEvidence, arguments: ["name": verifiedName ?? ""], in: nil, contentWorld: .defaultClient) as? [String: Any]
             guard !Task.isCancelled, browser.document == page.document, browser.url == url else { return }
-            if let profile, !profile.isEmpty {
+            let prefs = ViewerPreferences(defaults: defaults)
+            let avatar = evidence?["avatar"] as? String
+            if let choices = evidence?["choices"] as? [[String: String]] {
+                prefs.observePicker(choices)
+                browser.resetBrowsing()
+                verifiedName = nil
+                select(profile: nil)
+                if browser.library != nil { browser.closeLibrary() }
+            } else if let profile = evidence?["active"] as? String, !profile.isEmpty {
                 verifiedName = profile
-                select(profile: profile)
-            } else if let verifiedName {
-                // Some catalogue sections only show the profile menu. A label
-                // is usable here only if Home already confirmed its exact name.
-                let matches = try? await browser.webView.callAsyncJavaScript(
-                    Self.matchesProfile, arguments: ["name": verifiedName],
-                    in: nil, contentWorld: .defaultClient) as? Bool
-                guard !Task.isCancelled, browser.document == page.document, browser.url == url else { return }
-                select(profile: matches == true ? verifiedName : nil)
+                if let others = evidence?["others"] as? [[String: String]], !others.isEmpty {
+                    prefs.observePicker(others + [["name": profile, "avatar": avatar ?? ""]])
+                }
+                select(profile: prefs.identity(profile, avatar: avatar))
             } else {
                 select(profile: nil)
             }
-            let dashboard = defaults.bool(forKey: "launchDashboard")
+            let dashboard = defaults.object(forKey: "launchDashboard") as? Bool ?? true
             if launchPending, recognized || (!dashboard && ContinuousClock.now >= deadline) {
                 launchPending = false
                 if recognized, mayResume(), dashboard {
@@ -526,10 +537,17 @@ final class WatchHistory: ObservableObject {
         if ([...document.querySelectorAll('.profiles-gate-container,[data-uia="profiles-gate"]')].some(shown)) return false;
         const nav = document.querySelector('nav[data-uia="navigation"], header, .pinning-header');
         if (!shown(nav)) return false;
-        const trigger = [...nav.querySelectorAll('[aria-haspopup], .account-dropdown-button')]
+        const trigger = [...nav.querySelectorAll('button[aria-haspopup],[role=button][aria-haspopup],.account-dropdown-button,[data-uia="profile"]')]
             .filter(button => shown(button) && !button.closest('[role="menu"],[role="menuitem"],[role="listbox"],[data-uia*="switch"]'))
             .filter(button => button.querySelector('img') || button.matches('[data-uia*="profile"], .account-dropdown-button'));
-        return trigger.length === 1 && trigger[0].getAttribute('aria-label')?.trim() === name;
+        const labels = button => {
+            const explicit = button.getAttribute('aria-label')?.trim();
+            if (explicit) return [explicit];
+            const ids = (button.getAttribute('aria-labelledby') || '').split(/\s+/);
+            return [ids.map(id => document.getElementById(id)?.textContent || '').join(' ').trim(),
+                    button.querySelector('img')?.alt?.trim(), button.textContent.trim()];
+        };
+        return !!name && trigger.filter(button => labels(button).includes(name)).length === 1;
         """#
 
     static let profileScript = #"""

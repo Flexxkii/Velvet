@@ -24,6 +24,8 @@ enum Shelf: String, CaseIterable, Identifiable {
 }
 
 struct HomeSettings: View {
+    @AppStorage("shelfSize") private var size = ShelfSize.standard
+    @AppStorage("stackShelves") private var stacked = false
     @AppStorage("homeOrder") private var order = ""
     @AppStorage("homeHidden") private var hidden = ""
     @Environment(\.dismiss) private var dismiss
@@ -33,6 +35,10 @@ struct HomeSettings: View {
         let shelves = Shelf.ordered(order)
         VStack(alignment: .leading, spacing: 16) {
             Text("Customize Home").font(.title2.bold())
+            Picker("Card size", selection: $size) {
+                ForEach(ShelfSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            Toggle("Show recommendations in a grid", isOn: $stacked)
             Toggle("Hide completed titles in Recently Watched", isOn: $hideCompleted)
             Text("Choose the sections to show. Drag to reorder them.").foregroundStyle(.secondary)
             List {
@@ -55,11 +61,11 @@ struct HomeSettings: View {
                 }
             }.listStyle(.bordered)
             HStack {
-                Button("Restore Defaults") { order = ""; hidden = "" }
+                Button("Restore Defaults") { order = ""; hidden = ""; size = .standard; stacked = false; hideCompleted = false }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-        }.padding(20).frame(width: 402, height: 394)
+        }.padding(20).frame(width: 442, height: 472)
     }
 }
 
@@ -84,6 +90,11 @@ struct TitleArt: View {
 struct HomeDashboard: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveredTitle: String?
+    @AppStorage("shelfSize") private var size = ShelfSize.standard
+    @AppStorage("stackShelves") private var stacked = false
     @AppStorage("homeOrder") private var order = ""
     @AppStorage("homeHidden") private var hidden = ""
 
@@ -97,15 +108,19 @@ struct HomeDashboard: View {
         let shelves = Shelf.ordered(order).filter { !hidden.split(separator: ",").contains(Substring($0.id)) && hasData($0) }
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                HStack {
+                HStack(spacing: 12) {
                     Text("Home").font(.largeTitle.bold())
                     Spacer()
-                    Button("Browse Netflix", systemImage: "rectangle.stack") { browser.open(.home) }
+                    if !browser.isPlayer {
+                        Button("Browse Netflix", systemImage: "rectangle.stack") { browser.open(.home) }
+                    }
+                    Button("Search", systemImage: "magnifyingglass", action: browser.showSearch)
+                        .labelStyle(.iconOnly).help("Search (⌘F)")
                     Button("Customize Home", systemImage: "slider.horizontal.3") { browser.sheet = .homeSettings }
                         .labelStyle(.iconOnly).help("Customize Home")
                 }
                 if !history.recognized {
-                    if browser.loading { ProgressView("Loading Netflix…").frame(maxWidth: .infinity) }
+                    if browser.loading { ShelfPlaceholder(size: size) }
                     else {
                         ContentUnavailableView("Choose your profile", systemImage: "person.crop.circle",
                             description: Text("Open Browse Netflix to confirm the active profile."))
@@ -123,8 +138,11 @@ struct HomeDashboard: View {
                         } else { strip(shelf) }
                     }
                 }
-            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(24).padding(.bottom, browser.playerInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ShelfAnchor(store: browser.homeState, row: "vertical", profile: history.profileKey))
         }.background(.background)
+        .onAppear { if let profile = history.profileKey { browser.homeState.bind(profile) } }
     }
 
     private func hasData(_ shelf: Shelf) -> Bool {
@@ -150,18 +168,19 @@ struct HomeDashboard: View {
                                          startPoint: .leading, endPoint: .trailing))
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }.clipped()
-            LinearGradient(colors: [.black.opacity(0.96), .black.opacity(0.6), .clear],
+            LinearGradient(colors: [.clear, .black.opacity(0.36)], startPoint: .center, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.96), .black.opacity(contrast == .increased ? 0.9 : 0.58), .clear],
                            startPoint: .leading, endPoint: .trailing)
             VStack(alignment: .leading, spacing: 11) {
                 Label("Continue Watching", systemImage: "play.circle.fill")
                     .font(.headline).foregroundStyle(.white.opacity(0.82))
                 let parts = title.name.components(separatedBy: " · ")
-                Text(parts.first ?? title.name).font(.system(size: 32, weight: .bold)).lineLimit(2)
+                Text(parts.first ?? title.name).font(.system(size: 34, weight: .bold, design: .rounded)).lineLimit(2)
                 if parts.count > 1 {
                     Text(parts.dropFirst().joined(separator: " · ")).font(.title3).lineLimit(2)
                 }
                 HStack(spacing: 12) {
-                    ProgressView(value: title.point.position / title.point.duration).frame(maxWidth: 170)
+                    ProgressView(value: title.point.position / title.point.duration).frame(maxWidth: 116)
                     if let season = title.seasonInfo { Text(season.summary).font(.callout) }
                     Text(title.remaining).font(.callout).monospacedDigit()
                 }
@@ -176,9 +195,9 @@ struct HomeDashboard: View {
                 }.padding(.top, 5)
             }
             .foregroundStyle(.white).environment(\.colorScheme, .dark)
-            .padding(28).frame(maxWidth: 440, alignment: .leading)
+            .padding(28).frame(maxWidth: 486, alignment: .leading)
         }
-        .frame(minHeight: 265).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(minHeight: 282).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func strip(_ shelf: Shelf) -> some View {
@@ -205,12 +224,12 @@ struct HomeDashboard: View {
                         ForEach(history.personal.collections.prefix(12)) { group in
                             Button { browser.showLibrary(.collection(group.id)) } label: {
                                 VStack(alignment: .leading, spacing: 7) {
-                                    TitleArt(url: group.items.first?.artwork, symbol: "folder").frame(height: 110)
+                                    TitleArt(url: group.items.first?.artwork, symbol: "folder").frame(height: size.height)
                                         .clipShape(RoundedRectangle(cornerRadius: 9))
                                     Label(group.name, systemImage: "folder").font(.headline).lineLimit(1)
                                     Text(group.items.count == 1 ? "1 title" : "\(group.items.count) titles")
                                         .foregroundStyle(.secondary)
-                                }.frame(width: 196, alignment: .leading)
+                                }.frame(width: size.width, alignment: .leading)
                             }.buttonStyle(.plain)
                         }
                     default:
@@ -219,7 +238,9 @@ struct HomeDashboard: View {
                         }
                     }
                 }.padding(.vertical, 4)
-            }.scrollIndicators(.automatic)
+                    .background(ShelfAnchor(store: browser.homeState, row: shelf.id, profile: history.profileKey))
+                    .scrollTargetLayout()
+            }.scrollIndicators(.automatic).scrollTargetBehavior(.viewAligned)
         }
     }
 
@@ -237,13 +258,16 @@ struct HomeDashboard: View {
         return VStack(alignment: .leading, spacing: 8) {
             Button(action: open) {
                 TitleArt(url: item.artwork ?? progress?.artwork)
-                    .frame(height: 110)
+                    .frame(height: size.height)
+                    .scaleEffect(hoveredTitle == item.id && !reduceMotion ? 1.035 : 1)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: hoveredTitle)
                     .overlay(alignment: .bottom) {
                         if let progress, progress.completed != true {
                             ProgressView(value: progress.point.position / progress.point.duration).padding(8)
                         }
                     }.clipShape(RoundedRectangle(cornerRadius: 9))
             }.buttonStyle(.plain).accessibilityLabel("Play \(name ?? item.name)")
+                .onHover { hoveredTitle = $0 ? item.id : nil }
             HStack(alignment: .top) {
                 Text(name ?? item.name).font(.headline).lineLimit(2)
                 Spacer(minLength: 2)
@@ -252,7 +276,7 @@ struct HomeDashboard: View {
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
             if let text = detail ?? progress?.remaining { Text(text).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
-        }.frame(width: 196, alignment: .leading)
+        }.frame(width: size.width, alignment: .leading)
         .contextMenu { LibraryActions(history: history, item: item) }
     }
 }

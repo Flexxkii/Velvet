@@ -350,7 +350,7 @@ struct QualityHistory: Equatable {
         rows += [
             ("Codec measured", seconds(diagnostics.dolby.measured)),
             ("Codec unknown", seconds(diagnostics.dolby.unknown)),
-            ("Drops during playback", diagnostics.playbackFrames.summary),
+            ("Drops in measured playback", diagnostics.playbackFrames.summary),
             ("Drops around seeks", diagnostics.seekFrames.summary),
             ("Resolution changes", resolutions.isEmpty ? "Unavailable" : resolutionChanges.formatted()),
             ("Bitrate changes", bitrateSamples == 0 ? "Unavailable" : diagnostics.bitrateChanges.formatted()),

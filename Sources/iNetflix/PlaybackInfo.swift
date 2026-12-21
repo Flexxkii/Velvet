@@ -143,6 +143,9 @@ private struct PlaybackInfo: View {
                 }
                 if history.timeToFirstPlayback != nil {
                     Divider()
+                    if let frames = reading.frames {
+                        measurements([("Cumulative drops (\(frames.source.rawValue))", frames.summary)])
+                    }
                     measurements(history.timingMeasurements)
                     Group {
                         Text("Time to 4K starts at first playback, excluding pauses and seeks.")

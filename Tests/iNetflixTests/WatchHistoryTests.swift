@@ -33,7 +33,14 @@ struct WatchHistoryTests {
         reopened.clear(whileWatching: "/watch/789")
         reopened.record(path: "/watch/789", title: "Other", sample: playing)
         #expect(reopened.recent == nil)
-        #expect(defaults.persistentDomain(forName: suite)?.isEmpty != false)
+        // Clearing watch history intentionally keeps the viewer's layout and playback choices.
+        let remaining = defaults.persistentDomain(forName: suite) ?? [:]
+        #expect(remaining.keys.allSatisfy { $0.hasPrefix("viewerSettings.") })
+        let checked = WatchHistory(defaults: defaults)
+        for name in ["A", "B"] {
+            checked.select(profile: name)
+            #expect(checked.titles.isEmpty && !checked.hasBackup)
+        }
     }
 
     @Test func libraryMigratesCapsAndRemovesWithoutResaving() throws {
@@ -175,5 +182,35 @@ extension WatchHistoryTests {
             #expect(reopened.bookmarks.isEmpty && reopened.titles.isEmpty)
         }
         #expect(defaults.bool(forKey: "autoFullScreen"))
+    }
+}
+
+extension WatchHistoryTests {
+    @Test(.timeLimit(.minutes(1))) func searchConfirmsOnlyTheKnownNameAndChecksVisibleSwitcherRows() async throws {
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 600), configuration: config)
+        let url = try #require(URL(string: "https://www.netflix.com/search?q=Planet"))
+        view.loadHTMLString("""
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
+            <nav data-uia="navigation"><button aria-haspopup="true" aria-label="Notifications">N</button>
+            <button aria-haspopup="true"><img src="https://occ.nflximg.net/avatar1" alt="Sam"></button>
+            <div role="menu"><button role="menuitem"><img src="https://occ.nflximg.net/avatar2">Sam</button></div></nav>
+            """, baseURL: url)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while view.isLoading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(!view.isLoading && view.url == url)
+        func evidence(_ name: String) async throws -> [String: Any]? {
+            try await view.callAsyncJavaScript(WatchHistory.profileEvidence, arguments: ["name": name],
+                                               in: nil, contentWorld: .defaultClient) as? [String: Any]
+        }
+        let current = try await evidence("Sam")
+        #expect(current?["active"] as? String == "Sam")
+        #expect(current?["avatar"] as? String == "https://occ.nflximg.net/avatar1")
+        let choices = current?["others"] as? [[String: String]]
+        #expect(choices?.first?["name"] == "Sam")
+        #expect(choices?.first?["avatar"] == "https://occ.nflximg.net/avatar2")
+        #expect(try await evidence("Taylor")?["active"] == nil)
     }
 }

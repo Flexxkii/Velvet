@@ -3,6 +3,7 @@ import WebKit
 
 enum QualityWindow: String, Equatable {
     case window = "Window"
+    case embedded = "Library Player"
     case mini = "Mini Player"
     case cinema = "Cinema Mode"
     case fullscreen = "Full Screen"
@@ -12,6 +13,7 @@ enum QualityWindow: String, Equatable {
     @MainActor init(controls: WindowControls, browser: Browser) {
         if controls.minimized { self = .minimized }
         else if browser.fullscreenState != .notInFullscreen { self = .video }
+        else if browser.embeddedPlayer { self = .embedded }
         else if controls.miniPlayer { self = .mini }
         else if controls.cinemaMode { self = .cinema }
         else if controls.fullScreen { self = .fullscreen }
@@ -96,6 +98,7 @@ struct QualityDiagnostics: Equatable {
     }
 
     private var previous: Poll?
+    private var frameBaseline: FrameCounts?
     private var lastResolution: String?
     private var lastBitrate: Int?
     private var sequence = 0
@@ -114,7 +117,11 @@ struct QualityDiagnostics: Equatable {
     mutating func observe(_ reading: Reading, window: QualityWindow, playing: Bool,
                           interval: TimeInterval?) -> (drops: Int?, seek: Bool) {
         let poll = Poll(reading, window: window, playing: playing)
-        defer { previous = poll }
+        let frameStart = frameBaseline
+        // Netflix can update the dropped count between total-frame updates.
+        // Keep a comparable baseline until both counters advance together.
+        var nextBaseline = poll.frames
+        defer { previous = poll; frameBaseline = nextBaseline }
         if playing {
             if let resolution = reading.resolution {
                 if let lastResolution, resolution != lastResolution {
@@ -140,11 +147,13 @@ struct QualityDiagnostics: Equatable {
                 fourK.add(interval, from: previous.uhd, to: poll.uhd)
                 dolby.add(interval, from: previous.dolbyVision, to: poll.dolbyVision)
             }
-            if active || seek, let before = previous.frames, let after = poll.frames,
-               before.source == after.source, after.total > before.total {
+            if active || seek, let before = frameStart, let after = poll.frames,
+               before.source == after.source, after.total >= before.total {
                 let frames = after.total - before.total
                 let delta = after.dropped - before.dropped
-                if (0...frames).contains(delta) {
+                if frames == 0 && active && !seek && delta >= 0 {
+                    nextBaseline = before
+                } else if frames > 0 && (0...frames).contains(delta) {
                     drops = delta
                     if seek { seekFrames.add(drops: delta, frames: frames) }
                     else { playbackFrames.add(drops: delta, frames: frames) }
@@ -168,5 +177,5 @@ struct QualityDiagnostics: Equatable {
     }
 
     static let durationHelp = "Each percentage divides confirmed seconds by measured seconds for that format. Missing or changing evidence counts as unknown. Pauses, seeks and gaps are excluded."
-    static let frameHelp = "Frame totals require consecutive readings from the same counter. Seek drops include player seek events and large timeline jumps between polls."
+    static let frameHelp = "The cumulative counter includes startup, seeks and gaps. Playback and seek rows count only comparable intervals from the same source."
 }

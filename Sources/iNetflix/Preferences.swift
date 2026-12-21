@@ -20,7 +20,7 @@ struct Preferences: View {
     @ObservedObject var lock: AppLock
     @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @AppStorage("appearance") private var appearance = Appearance.dark
-    @AppStorage("launchDashboard") private var launchDashboard = false
+    @AppStorage("launchDashboard") private var launchDashboard = true
     @AppStorage("menuBarVisibility") private var menuVisibility = MenuBarVisibility.off
     @AppStorage("rememberSearches") private var rememberSearches = true
     @AppStorage("privateOnLock") private var privateOnLock = false
@@ -49,18 +49,47 @@ struct Preferences: View {
     @AppStorage("skipRecaps") private var skipRecaps = false
     @AppStorage("advanceEpisodes") private var advanceEpisodes = false
     @State private var confirmClear = false
+    @State private var query = ""
+    @State private var selected = SettingsCategory.general
+    @AppStorage("hideSpoilers") private var hideSpoilers = false
+    @AppStorage("recoverStartup") private var recoverStartup = true
 
     var body: some View {
-        TabView {
-            general.tabItem { Label("General", systemImage: "gearshape") }
-            playback.tabItem { Label("Playback", systemImage: "play.circle") }
-            watching.tabItem { Label("Watching", systemImage: "captions.bubble") }
-            mini.tabItem { Label("Mini Player", systemImage: "pip") }
-            interface.tabItem { Label("Interface", systemImage: "sidebar.left") }
-            advanced.tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+        let visible = SettingsCategory.matches(query)
+        let active = visible.contains(selected) ? selected : visible.first
+        HStack(spacing: 0) {
+            VStack {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Search settings", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                }.padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 8)).padding(12)
+                List(visible, selection: Binding(get: { active }, set: { if let value = $0 { selected = value } })) { item in
+                    Label(item.rawValue, systemImage: item.symbol).tag(item)
+                }.listStyle(.sidebar).environment(\.defaultMinListRowHeight, 35)
+            }.frame(width: 194)
+            Divider()
+            if let active {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(active.rawValue).font(.title2.bold()).padding(.top, 16).padding(.leading, 20)
+                    Group {
+                        switch active {
+                        case .general: general
+                        case .playback: playback
+                        case .watching: watching
+                        case .mini: mini
+                        case .interface: interface
+                        case .advanced: advanced
+                        }
+                    }.id(active)
+                }
+            } else { ContentUnavailableView.search(text: query) }
         }
         .formStyle(.grouped)
-        .frame(width: 570, height: 482)
+        .frame(width: 750, height: 506)
     }
 
     private var general: some View {
@@ -97,13 +126,14 @@ struct Preferences: View {
     private var playback: some View {
         Form {
             Section {
+                Toggle("Retry a frozen loading percentage once", isOn: $recoverStartup)
                 Toggle("Automatically retry stalled pages and playback", isOn: $autoRetry)
                 Picker("Retry limit per page or title", selection: $retryLimit) {
                     ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
                 }
                 .disabled(!autoRetry)
             } header: { Text("Recovery") } footer: {
-                Text("Retry stalled video after a countdown and resume interrupted playback after waking or reconnecting.")
+                Text("A confirmed startup stall gets one cancellable retry. Automatic recovery also covers interruptions after waking or reconnecting.")
             }
             SkipIntervalPreferences()
             Section("While watching") {
@@ -121,6 +151,11 @@ struct Preferences: View {
 
     private var watching: some View {
         Form {
+            Section {
+                Toggle("Hide episode descriptions and thumbnails", isOn: $hideSpoilers)
+            } header: { Text("Spoiler protection") } footer: {
+                Text("Applies to iNetflix’s episode lists. Netflix’s own player and catalogue stay unchanged.")
+            }
             CaptionPreferences()
             LanguagePreferences(profileKey: history.profileKey)
             Section {
@@ -187,6 +222,12 @@ struct Preferences: View {
 
     private var advanced: some View {
         Form {
+            Section("On this Mac") {
+                Text(history.recognized ? "Home layout, playback choices, captions and Cinema Mode follow the active Netflix profile. App Lock and history controls apply to everyone." : "Choose a profile in Netflix to use personal settings. Profiles with indistinguishable names and pictures may need a unique name.")
+                    .foregroundStyle(.secondary)
+                Button("Switch Profile in Netflix…") { browser.showProfiles() }
+                    .disabled(browser.sheet != nil || browser.webView.controls?.miniPlayer == true)
+            }
             PrivacySettings(lock: lock, history: history)
             Section {
                 Toggle("Remember local watch history", isOn: $rememberTitles)

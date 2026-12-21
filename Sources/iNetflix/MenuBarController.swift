@@ -150,7 +150,7 @@ private struct MenuBarPlayer: View {
                        systemImage: controls.miniPlayer ? "pip.exit" : "pip.enter") {
                     reveal()
                     controls.toggleMiniPlayer()
-                }.disabled(controls.fullScreen)
+                }.disabled(controls.minimized || browser.sheet != nil)
                 Spacer()
                 Button("Show iNetflix", action: reveal)
             }

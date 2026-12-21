@@ -6,12 +6,17 @@ package enum SmartReplayReadout {
         if (!video || blocked || video.ended || location.pathname !== expectedPath ||
             !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime) || video.currentTime < 1)
             return false;
-        const end = video.currentTime;
+        const repeating = typeof repeatSegment !== 'undefined' && repeatSegment;
+        const previous = video.iNetflixReplay;
+        if (repeating && (!previous || previous.token !== replayToken || previous.path !== expectedPath ||
+            video.currentTime < previous.start - 2 || video.currentTime >= previous.end)) return false;
+        const end = repeating ? previous.end : video.currentTime;
         const interval = typeof replayInterval === 'number' && [5,10,15,30].includes(replayInterval)
             ? replayInterval : 15;
-        const start = Math.max(0, end - interval);
+        const start = repeating ? previous.start : Math.max(0, end - interval);
         const paused = video.paused;
-        const replay = {token: replayToken, path: expectedPath, start, end};
+        const replay = repeating ? previous : {token: replayToken, path: expectedPath, start, end};
+        replay.interrupted = false;
         video.iNetflixReplay = replay;
         video.iNetflixLanguageRequest = null;
         const listener = new AbortController();
@@ -40,7 +45,7 @@ package enum SmartReplayReadout {
             if (!current() || requested === 'interrupted') return false;
             if (!await ready(reached, requested === true ? 1500 : 350)) {
                 if (!current()) return false;
-                if (!video.seeking && video.currentTime >= end - 0.25) {
+                if (!video.seeking && (repeating || video.currentTime >= end - 0.25)) {
                     const buffered = await seek(start, video.duration, true);
                     if (buffered !== true && requested !== true && !await stepSeek(start, current)) return 'timeline';
                 }
@@ -53,15 +58,18 @@ package enum SmartReplayReadout {
                 if (!await play('play') || !await ready(() => !video.paused)) return 'paused';
             }
             if (!current() || video.paused) return 'paused';
+            // Repeat the same segment without changing subtitle ownership.
+            if (repeating) return {start, end, captions:'repeat'};
             const captions = async action => {
                 \#(LanguageReadout.command)
             };
             const result = await captions('replayStart');
             if (video.iNetflixReplay !== replay || location.pathname !== expectedPath) return false;
+            replay.started = true;
             return {start, end, captions: result || 'unavailable'};
         } finally {
             listener.abort();
-            if (video.iNetflixReplay === replay && !replay.temporary) delete video.iNetflixReplay;
+            if (video.iNetflixReplay === replay && !replay.started && !replay.temporary) delete video.iNetflixReplay;
         }
         """#
 
@@ -74,10 +82,13 @@ package enum SmartReplayReadout {
         const restore = async action => {
             \#(LanguageReadout.command)
         };
+        let result;
         try {
-            return await restore('replayEnd');
+            if (!replay.temporary) return 'changed';
+            result = await restore('replayEnd');
+            return result;
         } finally {
-            if (video.iNetflixReplay === replay) delete video.iNetflixReplay;
+            if (result !== 'waiting' && video.iNetflixReplay === replay) delete video.iNetflixReplay;
         }
         """#
 

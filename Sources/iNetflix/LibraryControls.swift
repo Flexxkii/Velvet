@@ -106,8 +106,11 @@ struct LibraryDataControls: View {
                 }
             Button("Erase All Local Viewer Data…", role: .destructive) { confirmClear = true }
                 .confirmationDialog("Clear viewer data for all profiles on this Mac?", isPresented: $confirmClear) {
-                    Button("Erase Viewer Data", role: .destructive) { history.eraseViewerData(whileWatching: browser.requestedPath) }
-                } message: { Text("This clears local history, bookmarks, queues, collections, favourites, language choices and backups. Exported files and your Netflix account stay unchanged.") }
+                    Button("Erase Viewer Data", role: .destructive) {
+                        browser.resetBrowsing()
+                        history.eraseViewerData(whileWatching: browser.requestedPath)
+                    }
+                } message: { Text("This clears local history, bookmarks, queues, collections, favourites, profile settings, language choices and backups. Exported files and your Netflix account stay unchanged.") }
             if let message { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
         } header: { Text("Library & privacy") } footer: {
             Text("Export saves this profile’s titles, bookmarks and notes in a readable JSON file. Import keeps local edits and up to 20 recent titles. One previous copy per profile stays on this Mac when backups are on. Disabling backups or clearing history deletes those copies.")

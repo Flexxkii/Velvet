@@ -113,6 +113,23 @@ struct SmartReplayTests {
         #expect(try await evaluate("Math.round(v.currentTime)", on: view) == "27")
     }
 
+    @Test(.timeLimit(.minutes(1))) func repeatUsesOriginalRangeAndDefersRestorationForOpenMenu() async throws {
+        let view = try await fixture()
+        _ = try await command(SmartReplayReadout.start, on: view)
+        _ = try await evaluate("v.currentTime = 39", on: view)
+        var params: [String: Any] = arguments
+        params["repeatSegment"] = true
+        let result = try await view.callAsyncJavaScript(SmartReplayReadout.start, arguments: params,
+                                                       in: nil, contentWorld: .defaultClient) as? [String: Any]
+        #expect(result?["captions"] as? String == "repeat")
+        #expect(try await evaluate("[v.currentTime,clicks]", on: view) == "27,Dutch")
+        _ = try await evaluate("(v.currentTime = 43, options.hidden = false)", on: view)
+        #expect(try await command(SmartReplayReadout.finish, on: view) as? String == "waiting")
+        _ = try await evaluate("options.hidden = true", on: view)
+        #expect(try await command(SmartReplayReadout.finish, on: view) as? Bool == true)
+        #expect(try await evaluate("clicks", on: view) == "Dutch,Off")
+    }
+
     @Test(.timeLimit(.minutes(1))) func replayWaitsForMediaTimeAndRestoresVerifiedOff() async throws {
         let view = try await fixture()
         let started = try await command(SmartReplayReadout.start, on: view) as? [String: Any]

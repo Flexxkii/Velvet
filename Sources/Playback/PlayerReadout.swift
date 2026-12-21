@@ -250,12 +250,26 @@ package enum PlayerReadout {
                     }
                     const cue = playerCue();
                     if (cue) result.cue = cue.kind;
+                    if (cue?.kind === 'next') {
+                        const card = cue.button.closest(postplay);
+                        const title = card?.querySelector('[data-uia="postplay-title"],[data-uia="episode-title"],h2,h3');
+                        if (title && visible(title))
+                            result.nextTitle = title.textContent.replace(/\s+/g,' ').trim().slice(0,180);
+                        const art = card?.querySelector('img');
+                        if (art && visible(art) && art.src.length <= 1200 && !/[?#@]/.test(art.src) &&
+                            /^https:\/\/[\w.-]+\.nflx(?:img\.(?:net|com)|so\.net|ext\.com)\//i.test(art.src))
+                            result.nextArtwork = art.src;
+                    }
+                    if ((cue?.kind === 'next' || video.duration - video.currentTime <= 300) && creditsButton())
+                        result.watchCredits = '1';
                     const image = navigator.mediaSession?.metadata?.artwork?.at(-1)?.src || video.poster;
                     if (image && image.length <= 1200 && !/[?#@]/.test(image) &&
                         /^https:\/\/[\w.-]+\.nflx(?:img\.(?:net|com)|so\.net|ext\.com)\//i.test(image)) result.artwork = image;
                 }
                 if (video?.seeking) result.seeking = '1';
                 if (video?.error || pending?.error) result.mediaError = '1';
+                if (video?.error?.code === MediaError.MEDIA_ERR_NETWORK && !video.seeking &&
+                    !playerObstructed() && !document.hidden) result.networkError = '1';
                 if (blocked) result.blocked = '1';
                 else if (pending || !document.querySelector('[data-uia^="control-play-pause"], [data-uia="controls-standard"]'))
                     result.startupPending = '1';
@@ -265,6 +279,27 @@ package enum PlayerReadout {
                     !document.querySelector('[data-uia^="control-"], [data-uia="controls-standard"]') &&
                     [...document.querySelectorAll('button,[role="button"],iframe')].some(visible))
                     result.unknownLayout = '1';
+
+                // A frozen Netflix percentage is distinct from a slow navigation,
+                // an unfamiliar layout, a paused video or a missing WebKit reply.
+                if (!blocked && !document.hidden && document.readyState === 'complete' &&
+                    !result.unknownLayout && (!video || (!video.ended && video.readyState < 3)) &&
+                    ![...document.querySelectorAll('form,iframe,input:not([type="range"]),[role="alert"],' +
+                        '[data-uia*="login"],[data-uia*="signin"],[data-uia="control-play-pause-play"]')].some(visible)) {
+                    for (const node of document.querySelectorAll(
+                        '.watch-video--loading-view,.loading-view,.loading-view--percentage,.player-loading,' +
+                        '[data-uia*="loading"],[class*="loading-spinner"],[class*="loading-view"],' +
+                        '.watch-video [role="progressbar"],[data-uia="player"] [role="progressbar"]')) {
+                        if (!visible(node)) continue;
+                        const text = node.textContent.trim();
+                        const percent = text.match(/^(\d{1,2})\s*%$/)?.[1] ??
+                            (node.matches('[role="progressbar"][aria-valuemax="100"]') && node.getAttribute('aria-valuenow'));
+                        if (typeof percent === 'string' && /^\d{1,2}$/.test(percent)) {
+                            result.loadingPercent = percent;
+                            break;
+                        }
+                    }
+                }
 
                 const label = document.querySelector('[data-uia="video-title"]');
                 const parts = label ? [...label.children].map(c => c.textContent.trim()).filter(Boolean) : [];

@@ -31,11 +31,24 @@ struct CinemaOrigin {
     }
 }
 
+enum CinemaFallback: String, CaseIterable {
+    case current = "Current Display"
+    case hdr = "Most HDR Headroom"
+    case largest = "Largest Display"
+}
+
 struct CinemaDisplay: Identifiable {
     let id: String
     let name: String
     let frame: NSRect
     let headroom: CinemaHeadroom
+
+    init(id: String, name: String, frame: NSRect, headroom: CinemaHeadroom) {
+        self.id = id
+        self.name = name
+        self.frame = frame
+        self.headroom = headroom
+    }
 
     // Screen numbers and ordering can change after reconnecting a display.
     @MainActor static func identifier(_ screen: NSScreen) -> String? {
@@ -57,13 +70,32 @@ struct CinemaDisplay: Identifiable {
         NSScreen.screens.enumerated().compactMap { Self($0.element, index: $0.offset) }
     }
 
-    @MainActor static var preferred: Self? {
-        guard let id = UserDefaults.standard.string(forKey: "cinemaDisplay"), !id.isEmpty else { return nil }
-        return available.first { $0.id == id }
+    static func select(from screens: [Self], preferred: String?, current: String?, fallback: CinemaFallback) -> Self? {
+        let connected = screens.filter { $0.frame.width > 0 && $0.frame.height > 0 }
+        if let match = connected.first(where: { $0.id == preferred }) { return match }
+        let active = connected.first { $0.id == current } ?? connected.first
+        guard fallback != .current else { return active }
+        // Prefer stable potential headroom. Instantaneous brightness varies
+        // with ambient light and the content currently on screen.
+        func score(_ screen: Self) -> Double {
+            if fallback == .largest { return screen.frame.width * screen.frame.height }
+            return screen.headroom.potential.isFinite ? max(1, screen.headroom.potential) : 1
+        }
+        return connected.reduce(active) { winner, candidate in
+            guard let winner else { return candidate }
+            return score(candidate) > score(winner) ? candidate : winner
+        }
+    }
+
+    @MainActor static func preferred(for screen: NSScreen?, defaults: UserDefaults) -> Self? {
+        let fallback = defaults.string(forKey: "cinemaFallback").flatMap(CinemaFallback.init) ?? .current
+        return select(from: available, preferred: defaults.string(forKey: "cinemaDisplay"),
+                      current: screen.flatMap(identifier), fallback: fallback)
     }
 }
 
 private enum CinemaInfoFields: String, CaseIterable {
+    case minimal = "Time and quality"
     case all = "Title, progress and quality"
     case title = "Title and progress"
     case quality = "Progress and quality"
@@ -73,6 +105,8 @@ private enum CinemaInfoFields: String, CaseIterable {
 struct CinemaSettings: View {
     @AppStorage("autoFullScreen") private var automatic = false
     @AppStorage("cinemaDisplay") private var display = ""
+    @AppStorage("cinemaFallback") private var fallback = CinemaFallback.current
+    @AppStorage("cinemaFade") private var fade = false
     @AppStorage("cinemaExit") private var exit = CinemaExit.leavingPlayer
     @AppStorage("cinemaPointerInfo") private var showInfo = false
     @AppStorage("cinemaInfoFields") private var fields = CinemaInfoFields.all
@@ -85,18 +119,23 @@ struct CinemaSettings: View {
         Section {
             Toggle("Enter full screen when playback starts", isOn: $automatic)
             Picker("Preferred display", selection: $display) {
-                Text("Current display").tag("")
+                Text("Automatic").tag("")
                 ForEach(displays) { screen in
                     Text(screen.name).tag(screen.id)
                 }
                 if !display.isEmpty && !displays.contains(where: { $0.id == display }) {
-                    Text("Disconnected · using current display").tag(display)
+                    Text("Disconnected · using fallback").tag(display)
                 }
+            }
+            Picker(display.isEmpty ? "Choose automatically" : "If disconnected", selection: $fallback) {
+                ForEach(CinemaFallback.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             Picker("Exit full screen", selection: $exit) {
                 ForEach(CinemaExit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             Toggle("Keep the pointer visible in Cinema Mode", isOn: $keepCursor)
+            Toggle("Fade through black during Cinema transitions", isOn: $fade)
+                .help("Reduce Motion disables this effect.")
             Toggle("Silence iNetflix notices and playback overlays", isOn: $quiet)
             Toggle("Show playback information on pointer movement", isOn: $showInfo)
             if showInfo {
@@ -141,12 +180,18 @@ struct CinemaPointerInfo: View {
 
     var body: some View {
         let timeline = PlaybackTimeline(reading)
-        let quality = !qualityOverlay && (fields == .all || fields == .quality) ? reading.toolbarQuality : nil
+        let minimal = fields == .minimal
+        let quality = minimal || (!qualityOverlay && (fields == .all || fields == .quality)) ? reading.toolbarQuality : nil
         let heading = fields == .all || fields == .title ? title : nil
-        if enabled, reading.playingVideo, heading != nil || timeline != nil || quality != nil {
+        if enabled, reading.playingVideo, minimal || heading != nil || timeline != nil || quality != nil {
             HStack(spacing: 10) {
                 if let heading { Text(heading).lineLimit(1) }
-                if let timeline {
+                if minimal {
+                    TimelineView(.everyMinute) { context in
+                        Text(context.date, style: .time).monospacedDigit().fixedSize()
+                    }
+                    if quality != nil { Divider().frame(height: 12) }
+                } else if let timeline {
                     Text("\(timeline.timestamp(timeline.position)) / \(timeline.timestamp(timeline.duration))")
                         .monospacedDigit().fixedSize()
                 }

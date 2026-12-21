@@ -6,11 +6,11 @@ final class WindowControls: NSObject, ObservableObject {
     @Published var showingInfo = false
     @Published var showingMiniLanguages = false
     @Published var floating = false
-    @Published var searchRequested = false
     @Published private(set) var miniPlayer = false
     @Published private(set) var fullScreen = false
     @Published private(set) var cinemaMode = false
     @Published private(set) var cinemaRequest = 0
+    @Published private(set) var cinemaBlack = false
     var quietCinema: Bool { cinemaMode && defaults.bool(forKey: "cinemaQuiet") }
     @Published private(set) var minimized = false
     private(set) weak var window: NSWindow?
@@ -26,6 +26,13 @@ final class WindowControls: NSObject, ObservableObject {
     private var followApplications = false
     private var pendingSnap: Task<Void, Never>?
     private var displayRecovery: Task<Void, Never>?
+    private enum Destination { case mini, cinema, fullScreen }
+    private var destination: Destination?
+    private var switchRevision = 0
+    private var changingSpace = false
+    private var switchTimeout: Task<Void, Never>?
+    private var revealTask: Task<Void, Never>?
+    private(set) var usingExistingSpace = false
     private var frameKey: String { miniPlayer ? "miniPlayerFrame" : "playerFrame" }
     var minimum: CGSize { miniPlayer ? MiniPlayerLayout.minimum : CGSize(width: 760, height: 450) }
     private var miniSize: MiniPlayerSize {
@@ -39,8 +46,95 @@ final class WindowControls: NSObject, ObservableObject {
     }
 
     func toggleCinema() {
-        guard !miniPlayer, !minimized, !changingSize, cinemaMode || !fullScreen else { return }
+        guard !minimized, window?.attachedSheet == nil else { return }
+        if !cinemaMode && (miniPlayer || changingSize || changingSpace ||
+            (fullScreen && preferredCinemaDisplay?.frame != window?.screen?.visibleFrame)) {
+            switchThroughWindow(to: .cinema)
+            return
+        }
         cinemaRequest += 1
+    }
+
+    var preferredCinemaDisplay: CinemaDisplay? {
+        CinemaDisplay.preferred(for: window?.screen, defaults: defaults)
+    }
+
+    func toggleFullScreen() {
+        guard !minimized, window?.attachedSheet == nil else { return }
+        if miniPlayer || changingSize {
+            switchThroughWindow(to: .fullScreen)
+        } else if !changingSpace, let window {
+            requestFullScreen(!fullScreen, on: window)
+        }
+    }
+
+    private func requestFullScreen(_ enter: Bool, on target: NSWindow) {
+        // A menu action or a SwiftUI layout callback can run inside AppKit's
+        // frame update. Never ask the Space controller to resize reentrantly.
+        DispatchQueue.main.async { [weak self, weak target, switchRevision] in
+            guard let self, self.switchRevision == switchRevision, let target,
+                  self.window === target, target.isVisible,
+                  target.attachedSheet == nil, !target.isMiniaturized, !self.miniPlayer,
+                  !self.changingSpace, !self.changingSize,
+                  target.styleMask.contains(.fullScreen) != enter else { return }
+            target.toggleFullScreen(nil)
+        }
+    }
+
+    /// Only one operation may own the window frame at a time. Mini restores
+    /// its aspect constraint and normal frame first. A full-screen Space
+    /// releases the window only on didExit, even if its style mask changed.
+    private func switchThroughWindow(to mode: Destination) {
+        guard let window, !minimized, window.attachedSheet == nil else { return }
+        destination = mode
+        switchTimeout?.cancel()
+        switchTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.cancelModeSwitch()
+        }
+        if miniPlayer { changeMiniPlayer() }
+        else if !changingSize && !changingSpace && fullScreen { requestFullScreen(false, on: window) }
+    }
+
+    private func resumeModeSwitch() {
+        guard destination != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let mode = self.destination, let window = self.window,
+                  !self.changingSize, !self.changingSpace, !self.miniPlayer, !self.fullScreen,
+                  !self.cinemaMode, !self.minimized, window.attachedSheet == nil else { return }
+            self.cancelModeSwitch()
+            switch mode {
+            case .mini: self.changeMiniPlayer()
+            case .cinema: self.cinemaRequest += 1
+            case .fullScreen: self.requestFullScreen(true, on: window)
+            }
+        }
+    }
+
+    func cancelModeSwitch() {
+        switchRevision += 1
+        destination = nil
+        switchTimeout?.cancel()
+        switchTimeout = nil
+        revealVideo()
+    }
+
+    private func fadeVideo() {
+        guard cinemaMode, defaults.bool(forKey: "cinemaFade"),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        revealTask?.cancel()
+        cinemaBlack = true
+        // A rejected or interrupted AppKit toggle may omit the did notification.
+        revealTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            self?.revealVideo()
+        }
+    }
+
+    private func revealVideo() {
+        revealTask?.cancel()
+        revealTask = nil
+        if cinemaBlack { cinemaBlack = false }
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -51,6 +145,9 @@ final class WindowControls: NSObject, ObservableObject {
 
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
+        cancelModeSwitch()
+        changingSpace = false
+        usingExistingSpace = false
         pendingSnap?.cancel()
         displayRecovery?.cancel()
         if let oldWindow = self.window { miniStyle?.restore(oldWindow) }
@@ -72,7 +169,8 @@ final class WindowControls: NSObject, ObservableObject {
         fullScreen = window.styleMask.contains(.fullScreen)
         for notification in [NSWindow.didEndLiveResizeNotification, NSWindow.didMoveNotification,
                              NSWindow.didResizeNotification, NSWindow.willCloseNotification,
-                             NSWindow.willEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                             NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+                             NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification,
                              NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
             center.addObserver(self, selector: #selector(windowChanged(_:)), name: notification, object: window)
         }
@@ -83,17 +181,30 @@ final class WindowControls: NSObject, ObservableObject {
         guard let window else { return }
         switch notification.name {
         case NSWindow.willEnterFullScreenNotification:
+            changingSpace = true
             fullScreen = true
+            fadeVideo()
+        case NSWindow.didEnterFullScreenNotification:
+            changingSpace = false
+            revealVideo()
+            if destination != nil { requestFullScreen(false, on: window) }
+        case NSWindow.willExitFullScreenNotification:
+            changingSpace = true
+            fadeVideo()
         case NSWindow.didExitFullScreenNotification:
+            changingSpace = false
+            revealVideo()
             fullScreen = false
             if cinemaMode { finishCinema() }
             else if changingSize { applyFrame() }
+            resumeModeSwitch()
         case NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification:
             minimized = window.isMiniaturized
         case NSWindow.didMoveNotification where miniPlayer && !changingSize && !window.inLiveResize:
             saveFrame()
             snapAfterDrag(window)
         case NSWindow.willCloseNotification:
+            cancelModeSwitch()
             pendingSnap?.cancel()
             displayRecovery?.cancel()
             saveFrame()
@@ -109,12 +220,13 @@ final class WindowControls: NSObject, ObservableObject {
         displayRecovery?.cancel()
         displayRecovery = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
-            guard let self, self.cinemaMode, let window = self.window, !window.isMiniaturized else { return }
+            guard let self, self.cinemaMode, !self.changingSpace,
+                  let window = self.window, !window.isMiniaturized else { return }
             guard !NSScreen.screens.isEmpty else { return }
             if !window.styleMask.contains(.fullScreen) {
                 self.finishCinema()
             } else if Self.needsDisplayFallback(window.frame, displays: NSScreen.screens.map(\.frame)) {
-                window.toggleFullScreen(nil)
+                self.switchThroughWindow(to: .cinema)
             }
         }
     }
@@ -162,9 +274,30 @@ final class WindowControls: NSObject, ObservableObject {
         window.setFrame(Self.fitted(centered, minimum: minimum, screen: display), display: true)
     }
 
+    /// If macOS is already full screen on the selected display, borrow that
+    /// Space. Toggling Cinema off should leave the user's original Space open.
+    func borrowFullScreen() {
+        guard fullScreen, !changingSpace, !cinemaMode, !miniPlayer else { return }
+        showingInfo = false
+        beforeCinema = columns
+        columns = .detailOnly
+        usingExistingSpace = true
+        cinemaMode = true
+    }
+
+    func releaseFullScreen() {
+        guard usingExistingSpace else { return }
+        usingExistingSpace = false
+        cinemaMode = false
+        restoreCinemaSidebar()
+    }
+
     func finishCinema() {
         guard cinemaMode, window?.styleMask.contains(.fullScreen) == false else { return }
         displayRecovery?.cancel()
+        changingSpace = false
+        usingExistingSpace = false
+        revealVideo()
         fullScreen = false
         cinemaMode = false
         restoreCinemaSidebar()
@@ -187,7 +320,10 @@ final class WindowControls: NSObject, ObservableObject {
         guard let screen = screens.first(where: { $0 == window.screen }) ?? screens.first else { return }
         let transitioning = changingSize
         changingSize = true
-        defer { changingSize = false }
+        defer {
+            changingSize = false
+            resumeModeSwitch()
+        }
         let saved = defaults.string(forKey: frameKey).map(NSRectFromString)
         let target = cinemaOrigin?.restoredFrame ?? saved ?? window.frame
         let display = screens.first { $0.visibleFrame.contains(NSPoint(x: target.midX, y: target.midY)) } ?? screen
@@ -207,7 +343,7 @@ final class WindowControls: NSObject, ObservableObject {
             fitted = Self.fitted(target, minimum: minimum, screen: display.visibleFrame)
         }
         window.level = miniPlayer || floating ? .floating : .normal
-        transition(window, to: fitted, animate: transitioning)
+        transition(window, to: fitted, animate: transitioning && destination == nil)
     }
 
     private func transition(_ window: NSWindow, to frame: NSRect, animate: Bool) {
@@ -232,7 +368,7 @@ final class WindowControls: NSObject, ObservableObject {
     }
 
     func applicationSwitched(playing: Bool) {
-        guard playing, defaults.bool(forKey: "miniPlayerAuto"), !NSApp.isHidden,
+        guard playing, defaults.bool(forKey: "miniPlayerAuto"), !NSApp.isHidden, destination == nil,
               !miniPlayer, !fullScreen, !cinemaMode, !minimized, !changingSize, !showingInfo,
               let window, window.isVisible, !window.isMiniaturized, !window.inLiveResize,
               window.attachedSheet == nil, !window.styleMask.contains(.fullScreen) else { return }
@@ -284,7 +420,15 @@ final class WindowControls: NSObject, ObservableObject {
     }
 
     func toggleMiniPlayer() {
-        guard (!fullScreen && !cinemaMode) || miniPlayer else { return }
+        if !miniPlayer && (fullScreen || cinemaMode || changingSpace) {
+            switchThroughWindow(to: .mini)
+            return
+        }
+        cancelModeSwitch()
+        changeMiniPlayer()
+    }
+
+    private func changeMiniPlayer() {
         pendingSnap?.cancel()
         saveFrame()
         changingSize = true
@@ -314,21 +458,9 @@ final class WindowControls: NSObject, ObservableObject {
         }
     }
 
-    func focusSearch() {
-        let wasMini = miniPlayer
-        if wasMini { toggleMiniPlayer() }
-        // The split view restores its old first responder when revealing a column.
-        guard wasMini || columns == .detailOnly else { searchRequested = true; return }
-        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(animate ? .default : nil, completionCriteria: .removed) {
-            columns = .all
-        } completion: {
-            if self.columns == .all { self.searchRequested = true }
-        }
-    }
-
     func playerChanged(active: Bool, hideSidebar: Bool) {
         showingInfo = false
+        if !active { cancelModeSwitch() }
         if !active && miniPlayer { toggleMiniPlayer() }
         if !active { restoreCinemaSidebar() }
         if active, hideSidebar {

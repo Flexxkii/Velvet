@@ -2,7 +2,7 @@ import Playback
 import SwiftUI
 
 enum AppSheet: String, Identifiable {
-    case title, link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
+    case welcome, about, title, link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
     var id: String { rawValue }
 }
 
@@ -23,7 +23,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
         }
         if browser.isPlayer, browser.library == nil, browser.failure == nil {
             add("Play or Pause", "playpause", #selector(playPause))
-            if browser.canShowInfo && !controls.fullScreen {
+            if browser.canShowInfo && !controls.minimized && browser.sheet == nil {
                 add(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player", "pip", #selector(mini))
             }
         } else if !history.privateViewing, history.recent != nil {
@@ -52,7 +52,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
         browser?.transport(.toggle)
     }
     @objc private func mini() { guard browser?.accessLocked == false else { return }; reveal(); controls?.toggleMiniPlayer() }
-    @objc private func search() { reveal(); controls?.focusSearch() }
+    @objc private func search() { reveal(); if controls?.miniPlayer == true { controls?.toggleMiniPlayer() }; browser?.showSearch() }
     @objc private func home() { guard browser?.accessLocked == false else { return }; reveal(); if controls?.miniPlayer == true { controls?.toggleMiniPlayer() }; browser?.showLibrary(.home) }
 
     func applicationWillTerminate(_ notification: Notification) { history.save() }

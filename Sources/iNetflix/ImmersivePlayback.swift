@@ -66,6 +66,7 @@ final class ImmersivePlayback: ObservableObject {
     private var defaultInterval: Duration
     private var fullScreen = PlaybackFullScreen.ready
     private weak var fullScreenWindow: NSWindow?
+    private weak var borrowedCinema: WindowControls?
     private var fullScreenObserver: AnyCancellable?
     private var entryTimeout: Task<Void, Never>?
 
@@ -81,6 +82,19 @@ final class ImmersivePlayback: ObservableObject {
 
     func toggleCinema(controls: WindowControls) {
         guard let window = controls.window, window.attachedSheet == nil else { return }
+        if controls.usingExistingSpace {
+            endBorrowedCinema()
+            return
+        }
+        if controls.fullScreen && !controls.cinemaMode {
+            controls.borrowFullScreen()
+            if controls.usingExistingSpace {
+                borrowedCinema = controls
+                dismissedDimming = false
+                refreshEnvironment()
+            }
+            return
+        }
         guard controls.cinemaMode else {
             startCinema(controls: controls, enabled: true, requested: true)
             return
@@ -103,7 +117,7 @@ final class ImmersivePlayback: ObservableObject {
             !controls.cinemaMode && window?.isKeyWindow == true &&
             window?.styleMask.contains(.fullScreen) == false && window?.attachedSheet == nil
         guard fullScreen.start(eligible: eligible, requested: requested), let window else { return }
-        controls.prepareCinema(on: CinemaDisplay.preferred?.frame)
+        controls.prepareCinema(on: controls.preferredCinemaDisplay?.frame)
         guard controls.cinemaMode else {
             fullScreen.relinquish()
             return
@@ -158,17 +172,27 @@ final class ImmersivePlayback: ObservableObject {
     }
 
     private var exitPreference: CinemaExit {
-        let id = fullScreenWindow?.screen.flatMap(CinemaDisplay.identifier)
+        let id = (fullScreenWindow ?? borrowedCinema?.window)?.screen.flatMap(CinemaDisplay.identifier)
         return CinemaProfile(screenID: id).exit ?? CinemaExit.preference
+    }
+
+    private func endBorrowedCinema() {
+        guard let borrowedCinema else { return }
+        self.borrowedCinema = nil
+        guard borrowedCinema.usingExistingSpace else { return }
+        borrowedCinema.releaseFullScreen()
+        refreshEnvironment()
     }
 
     func playbackEnded() {
         guard exitPreference == .titleEnds else { return }
+        endBorrowedCinema()
         if fullScreen.leave() { restoreFullScreen() }
     }
 
     func leavePlayer() {
         let exit = exitPreference
+        if exit != .manual { endBorrowedCinema() }
         if fullScreen.leave(exit: exit) { restoreFullScreen() }
         if exit == .manual {
             fullScreenObserver = nil
@@ -286,7 +310,7 @@ final class ImmersivePlayback: ObservableObject {
         let id = controls?.cinemaMode == true ? window.screen.flatMap(CinemaDisplay.identifier) : nil
         let profile = CinemaProfile(screenID: id)
         idleInterval = profile.delay.map { .seconds($0) } ?? defaultInterval
-        if !dismissedDimming { dimming.apply(to: window, surround: profile.surround) }
+        if !dismissedDimming { dimming.apply(to: window, surround: profile.surround, strength: profile.dimStrength) }
         activity(revealToolbar: true)
     }
 

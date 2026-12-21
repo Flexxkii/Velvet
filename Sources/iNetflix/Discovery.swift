@@ -37,6 +37,8 @@ struct PreviewRequest: Identifiable {
 struct PreviewInfo: Decodable {
     let description, year, length, maturity, artwork, season, watchPath: String
     let formats: [String]
+    var genres: [String]? = nil
+    var format: String? = nil
     let canChoose, canPlay, resume: Bool
     let episodes: [Episode]
     struct Episode: Decodable, Identifiable {
@@ -85,9 +87,10 @@ extension Browser {
     func preview(_ item: SavedTitle, history: WatchHistory, play: Bool = false) {
         guard item.valid, item.catalogue, let profile = history.profileKey, !accessLocked else { return }
         let request = PreviewRequest(item: item, profile: profile, play: play)
-        if isPlayer || url?.host != "www.netflix.com" {
+        if (isPlayer && play) || url?.host != "www.netflix.com" {
+            let origin = library ?? .home
             load(Self.home)
-            showLibrary(.home)
+            showLibrary(origin)
         }
         previewRequest = request
         sheet = .title
@@ -123,7 +126,10 @@ extension Browser {
 struct DiscoveryShelves: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
-    @State private var rows: [DiscoverRow] = []
+    @AppStorage("shelfSize") private var size = ShelfSize.standard
+    @AppStorage("stackShelves") private var stacked = false
+    @State private var fresh: [DiscoverRow]?
+    private var rows: [DiscoverRow] { fresh ?? browser.homeState.rows(for: history.profileKey) }
     @State private var checking = true
     @State private var revision = 0
 
@@ -144,42 +150,63 @@ struct DiscoveryShelves: View {
             HStack {
                 Text("Discover").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Menu {
-                    ForEach([Catalogue.home, .series, .films, .popular]) { page in
-                        Button(page == .home ? "For You" : page.name) { browser.openNative(page) }
-                    }
-                } label: {
-                    Text(Catalogue(url: browser.url) == .home ? "For You" : Catalogue(url: browser.url)?.name ?? "Netflix")
-                }.fixedSize().accessibilityLabel("Netflix category")
-                Button("Refresh recommendations", systemImage: "arrow.clockwise") { revision += 1 }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh recommendations")
+                if browser.isPlayer {
+                    Label("Saved this session", systemImage: "rectangle.stack").foregroundStyle(.secondary)
+                } else {
+                    Menu {
+                        ForEach([Catalogue.home, .series, .films, .popular]) { page in
+                            Button(page == .home ? "For You" : page.name) { browser.openNative(page) }
+                        }
+                    } label: {
+                        Text(Catalogue(url: browser.url) == .home ? "For You" : Catalogue(url: browser.url)?.name ?? "Netflix")
+                    }.fixedSize().accessibilityLabel("Netflix category")
+                    Button("Refresh recommendations", systemImage: "arrow.clockwise") {
+                        if Catalogue.query(in: browser.url) != nil { browser.openNative(.home) }
+                        else { revision += 1 }
+                    }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Refresh recommendations")
+                }
             }
             if rows.isEmpty {
-                if checking && !browser.isPlayer { ProgressView("Reading Netflix recommendations…").frame(maxWidth: .infinity) }
+                if checking && !browser.isPlayer && browser.failure == nil { ShelfPlaceholder(size: size) }
                 else {
                     HStack {
-                        Text(browser.isPlayer ? "Open the catalogue to see recommendations." : "No title rows available from this page.")
+                        Text(browser.isPlayer ? "No recommendations saved yet. Loading Netflix will leave this video." : browser.failure ?? "No title rows available from this page.")
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Load Catalogue") { browser.openNative(.home) }
                     }
                 }
             }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            if browser.failure != nil && !rows.isEmpty {
+                Label("Showing saved recommendations. Reconnect to refresh.", systemImage: "wifi.slash")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 VStack(alignment: .leading, spacing: 9) {
                     Text(row.name).font(.title3.bold()).accessibilityAddTraits(.isHeader).lineLimit(2)
-                    ScrollView(.horizontal) {
-                        LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(row.items.compactMap(\.item)) { item in
-                                DiscoverCard(browser: browser, history: history, item: item)
-                            }
-                        }.padding(.vertical, 4)
-                    }.scrollIndicators(.automatic)
+                    if stacked {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: size.width), spacing: 14)], alignment: .leading, spacing: 16) {
+                            cards(row)
+                        }
+                    } else {
+                        ScrollView(.horizontal) {
+                            LazyHStack(alignment: .top, spacing: 14) { cards(row) }
+                                .padding(.vertical, 4)
+                                .background(ShelfAnchor(store: browser.homeState, row: "discover-\(index)-\(row.name)",
+                                                        profile: history.profileKey))
+                                .scrollTargetLayout()
+                        }.scrollIndicators(.automatic).scrollTargetBehavior(.viewAligned)
+                    }
                 }
             }
         }
         .task(id: source) { [source] in
-            guard !source.paused, source.profile != nil, !browser.isPlayer else { return }
+            guard !source.paused, let profile = source.profile, !browser.isPlayer, browser.failure == nil else { return }
+            if Catalogue.query(in: source.url) != nil {
+                // A search result page must not replace the viewer’s personalized shelves.
+                checking = false
+                return
+            }
             checking = true
             for attempt in 0..<7 {
                 let text = try? await browser.webView.callAsyncJavaScript(DiscoveryReadout.rows, arguments: [:],
@@ -187,12 +214,36 @@ struct DiscoveryShelves: View {
                 guard !Task.isCancelled, self.source == source else { return }
                 let results = DiscoverRow.decode(text ?? "")
                 if !results.isEmpty {
-                    rows = results
+                    browser.homeState.store(results, profile: profile)
+                    fresh = results
                     if attempt > 0 && results.flatMap(\.items).contains(where: { !$0.artwork.isEmpty }) { break }
-                } else if attempt == 6 { rows = [] }
+                } else if attempt == 6 && browser.failure == nil { fresh = [] }
                 do { try await Task.sleep(for: .milliseconds(520)) } catch { return }
             }
             checking = false
+        }
+    }
+
+    private func cards(_ row: DiscoverRow) -> some View {
+        ForEach(row.items.compactMap(\.item)) { item in
+            DiscoverCard(browser: browser, history: history, item: item, size: size)
+        }
+    }
+}
+
+struct ShelfPlaceholder: View {
+    let size: ShelfSize
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ProgressView("Loading Netflix…").controlSize(.small)
+            ScrollView(.horizontal) {
+                HStack(spacing: 14) {
+                    ForEach(0..<6, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 9).fill(.quaternary)
+                            .frame(width: size.width, height: size.height)
+                    }
+                }
+            }.scrollDisabled(true).accessibilityHidden(true)
         }
     }
 }
@@ -201,6 +252,7 @@ private struct DiscoverCard: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
     let item: SavedTitle
+    let size: ShelfSize
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -215,7 +267,7 @@ private struct DiscoverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open(play: false) } label: {
-                TitleArt(url: item.artwork).frame(width: 212, height: 119)
+                TitleArt(url: item.artwork).frame(width: size.width, height: size.height)
                     .scaleEffect(hovering && !reduceMotion ? 1.035 : 1)
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
@@ -244,7 +296,7 @@ private struct DiscoverCard: View {
                     Label("Options for \(item.name)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
-        }.frame(width: 212, alignment: .leading)
+        }.frame(width: size.width, alignment: .leading)
         .onHover { hovering = $0 }.animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: hovering)
         .contextMenu { actions }
     }

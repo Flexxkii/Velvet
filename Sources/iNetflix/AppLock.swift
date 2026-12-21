@@ -58,6 +58,8 @@ final class AppLock: ObservableObject {
         generation += 1
         failed = false
         guard enabled, !browser.accessLocked else { return }
+        controls.cancelModeSwitch()
+        controls.releaseFullScreen()
         controls.showingInfo = false
         controls.showingMiniLanguages = false
         if controls.miniPlayer {
@@ -88,7 +90,7 @@ final class AppLock: ObservableObject {
         defer { if let observer { NSEvent.removeMonitor(observer) } }
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            let playing = browser.isPlayer && !browser.failedPlayer && browser.library == nil &&
+            let playing = browser.isPlayer && !browser.failedPlayer && (browser.library == nil || browser.embeddedPlayer) &&
                 session.reading.playingVideo && (session.lastPlayerResponse.map { $0.duration(to: .now) < .seconds(5) } ?? false)
             if playing { lastInput = .now }
             if Self.due(minutes: minutes, elapsed: lastInput.duration(to: .now), playing: playing) {

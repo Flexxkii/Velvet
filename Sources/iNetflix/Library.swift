@@ -3,12 +3,13 @@ import SwiftUI
 import WebKit
 
 enum LibrarySection: Hashable {
-    case home, watching, queue, favourites, bookmarks, recent, collection(UUID)
+    case home, search, watching, queue, favourites, bookmarks, recent, collection(UUID)
     static let allCases: [Self] = [.watching, .queue, .favourites, .bookmarks, .recent]
 
     var rawValue: String {
         switch self {
         case .home: "Home"
+        case .search: "Search"
         case .watching: "Continue Watching"
         case .queue: "Up Next"
         case .favourites: "Favourites"
@@ -21,6 +22,7 @@ enum LibrarySection: Hashable {
     var icon: String {
         switch self {
         case .home: "house"
+        case .search: "magnifyingglass"
         case .watching: "play.circle"
         case .queue: "text.line.first.and.arrowtriangle.forward"
         case .favourites: "heart"
@@ -249,7 +251,7 @@ struct Library: View {
             .onMove { offsets, target in
                 if section == .queue && query.isEmpty { history.moveQueue(from: offsets, to: target) }
             }
-        }.listStyle(.inset)
+        }.listStyle(.inset).contentMargins(.bottom, browser.playerInset, for: .scrollContent)
     }
 
     private func grid(_ items: [Entry]) -> some View {
@@ -267,7 +269,7 @@ struct Library: View {
                         }
                     }.contextMenu { actions(entry) }
                 }
-            }.padding(24)
+            }.padding(24).padding(.bottom, browser.playerInset)
         }
     }
 

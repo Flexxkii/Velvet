@@ -186,3 +186,18 @@ struct QualityDiagnosticsTests {
         #expect(history.diagnostics.fourKSeconds == 120)
     }
 }
+
+extension QualityDiagnosticsTests {
+    @Test func droppedCounterCanArriveBeforeFrameTotalAcrossModes() {
+        var history = QualityHistory()
+        let readings = [stream(total: 915, dropped: 1), stream(total: 915, dropped: 3),
+                        stream(total: 1011, dropped: 3)]
+        for (i, reading) in readings.enumerated() {
+            history.observe(state: "Playing", at: Double(i), blocked: false,
+                            reading: reading, window: i == 0 ? .cinema : .embedded)
+        }
+        #expect(history.diagnostics.playbackFrames.total == 96)
+        #expect(history.diagnostics.playbackFrames.dropped == 2)
+        #expect(history.samples.last?.droppedFrames == 2)
+    }
+}
