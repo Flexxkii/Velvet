@@ -513,6 +513,37 @@ extension PlayerReadoutTests {
         #expect(result as? [String] == ["interrupted", "true", returnToCurrent ? "10" : "40", "0"])
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func pausedShortRewindAvoidsLandingOnTheTimelineThumb(hidden: Bool) async throws {
+        let view = try await fixture("""
+            <style nonce="fixture">div { height: 20px; width: 650px }</style>
+            <video></video><button data-uia="control-back10">Back</button>
+            <div role="slider" aria-label="Seek time scrubber"></div>
+            """, on: "/watch/123")
+        let result = try await view.callAsyncJavaScript("""
+            const v = document.querySelector('video');
+            let steps = 0;
+            Object.defineProperties(v, {
+                videoWidth:{value:1920}, videoHeight:{value:1080}, duration:{value:3000},
+                currentTime:{value:100,writable:true},
+                buffered:{value:{length:1,start:()=>v.currentTime,end:()=>160}}
+            });
+            \(PlayerReadout.shortcuts);
+            const back = document.querySelector('button');
+            back.hidden = hidden;
+            const move = () => { steps++; v.currentTime -= 10 };
+            back.onclick = move;
+            document.addEventListener('keydown', e => { if (hidden && e.key === 'ArrowLeft') move() });
+            const run = async () => {
+                \(PlayerReadout.sceneSeek)
+            };
+            await run();
+            return [steps, v.currentTime];
+            """, arguments: ["seconds": 81, "length": 3000, "expectedPath": "/watch/123", "scrub": true, "hidden": hidden],
+            in: nil, contentWorld: .defaultClient)
+        #expect(result as? [Int] == [2, 81])
+    }
+
     @Test(.timeLimit(.minutes(1))) func sceneRevealsTimelineForUnbufferedJump() async throws {
         let view = try await fixture("""
             <style nonce="fixture">div { height: 20px; width: 650px }</style>

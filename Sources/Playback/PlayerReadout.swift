@@ -222,9 +222,9 @@ package enum PlayerReadout {
                     \#(player)
                     if (!video || blocked) return;
                     if (action === 'backward' || action === 'forward') {
-                        video.velvetSceneSeek?.abort();
                         const skip = skipButton(action === 'forward');
                         if (!skip || !visible(skip)) return; // Route the actual arrow key to Netflix when controls fade.
+                        if (event.isTrusted) video.velvetSceneSeek?.abort();
                     }
                     if (action === 'fullscreen') {
                         const button = document.querySelector('[data-uia^="control-fullscreen"]');
