@@ -68,9 +68,12 @@ struct SceneBookmark: Identifiable, Codable, Equatable {
 /// digest as the key. Never associate an unknown profile with the last viewer.
 @MainActor
 final class WatchHistory: ObservableObject {
-    @Published private(set) var titles: [RecentTitle] = []
-    @Published private(set) var bookmarks: [SceneBookmark] = []
-    @Published private(set) var personal = PersonalLibrary()
+    // Unlike libraryRevision (which resets library views), this tracks every
+    // change that could invalidate an in-flight import or restore.
+    private var editRevision = 0
+    @Published private(set) var titles: [RecentTitle] = [] { didSet { editRevision += 1 } }
+    @Published private(set) var bookmarks: [SceneBookmark] = [] { didSet { editRevision += 1 } }
+    @Published private(set) var personal = PersonalLibrary() { didSet { editRevision += 1 } }
     @Published private(set) var privateViewing = false
     @Published private(set) var privacy = ProfilePrivacy()
     private static let privacyKey = "profilePrivacy.v1"
@@ -89,7 +92,7 @@ final class WatchHistory: ObservableObject {
     @Published private(set) var removedFromQueue: SavedTitle?
     private var removedIndex = 0
     @Published private(set) var deletedBookmark: (scene: SceneBookmark, index: Int)?
-    @Published private(set) var hasBackup = false
+    @Published private(set) var hasBackup = false { didSet { editRevision += 1 } }
     @Published private(set) var libraryRevision = 0
     @Published private(set) var profileKey: String?
     var recognized: Bool { profileKey != nil }
@@ -323,27 +326,26 @@ final class WatchHistory: ObservableObject {
         hasBackup = false
     }
 
-    func restoreBackup(for key: String) throws {
-        let backups: [String: [LibraryArchive]] = read(Self.backupKey)
-        guard let backup = backups[key]?.first else { throw LibraryError.invalid }
-        guard key == profileKey else { throw LibraryError.profileChanged }
-        var restored = try LibraryArchive.decode(JSONEncoder().encode(backup))
-        if !historyEnabled { restored.titles = [] }
-        try replaceLibrary(restored, for: key)
-    }
-
     private var historyEnabled: Bool { defaults.object(forKey: "rememberTitles") as? Bool ?? true }
 
-    func importArchive(_ data: Data, for key: String) throws {
-        guard key == profileKey else { throw LibraryError.profileChanged }
-        var merged = archive
-        try merged.merge(LibraryArchive.decode(data), historyEnabled: historyEnabled)
-        try replaceLibrary(merged, for: key)
+    func restoreBackup(for key: String, allowed: () -> Bool) async throws {
+        guard let data = defaults.data(forKey: Self.backupKey) else { throw LibraryError.invalid }
+        try await replaceLibrary(.restore(data, profile: key), for: key, allowed: allowed)
     }
 
-    private func replaceLibrary(_ merged: LibraryArchive, for key: String) throws {
-        guard merged != archive else { return }
-        guard try JSONEncoder().encode(merged).count <= LibraryArchive.maxBytes else { throw LibraryError.tooLarge }
+    func importArchive(_ incoming: LibraryArchive, for key: String, allowed: () -> Bool) async throws {
+        try await replaceLibrary(.merge(incoming), for: key, allowed: allowed)
+    }
+
+    private func replaceLibrary(_ change: LibraryArchive.Change, for key: String, allowed: () -> Bool) async throws {
+        guard key == profileKey, allowed() else { throw LibraryError.profileChanged }
+        let revision = editRevision
+        let enabled = historyEnabled
+        let result = try await change.prepare(current: archive, historyEnabled: enabled)
+        try Task.checkCancellation()
+        guard key == profileKey, allowed() else { throw LibraryError.profileChanged }
+        guard revision == editRevision, enabled == historyEnabled else { throw LibraryError.libraryChanged }
+        guard let merged = result else { return }
         snapshot()
         libraryRevision += 1
         clearUndo()
