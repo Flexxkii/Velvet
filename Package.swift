@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "iNetflix",
+    name: "Velvet",
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "Playback"),
-        .executableTarget(name: "iNetflix", dependencies: ["Playback"]),
+        .executableTarget(name: "Velvet", dependencies: ["Playback"]),
         .testTarget(name: "PlaybackTests", dependencies: ["Playback"]),
-        .testTarget(name: "iNetflixTests", dependencies: ["iNetflix"])
+        .testTarget(name: "VelvetTests", dependencies: ["Velvet"])
     ]
 )

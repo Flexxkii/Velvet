@@ -30,7 +30,7 @@ extension PlayerReadout {
             if (!video.isConnected || !visible(video) || video.ended ||
                 video.error || video.seeking || location.pathname !== expectedPath ||
                 !Number.isFinite(video.duration) || Math.abs(video.duration - length) > 2 ||
-                (typeof replayToken === 'string' && (video.iNetflixReplay?.token !== replayToken || video.iNetflixReplay.interrupted)) ||
+                (typeof replayToken === 'string' && (video.velvetReplay?.token !== replayToken || video.velvetReplay.interrupted)) ||
                 playerObstructed())
                 return false;
             const timeline = slider();

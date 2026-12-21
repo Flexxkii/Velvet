@@ -22,9 +22,9 @@ package struct EpisodeReadout: Decodable {
     // Only the isolated WebKit client world holds the short-lived sheet token.
     // Never dismiss a menu the user opened, or one belonging to a later sheet.
     package static let close = #"""
-        const sheet = globalThis.iNetflixEpisodes;
+        const sheet = globalThis.velvetEpisodes;
         if (sheet?.token === token) {
-            delete globalThis.iNetflixEpisodes;
+            delete globalThis.velvetEpisodes;
             sheet.close();
         }
         """#
@@ -55,7 +55,7 @@ package struct EpisodeReadout: Decodable {
                 el.querySelector('[aria-label^="Chapter " i],[aria-label^="Episode " i]'));
         const active = () => location.pathname === expectedPath && video.isConnected && visible(video) &&
             !video.error && !video.seeking &&
-            globalThis.iNetflixEpisodes?.token === token && globalThis.iNetflixEpisodes.video === video &&
+            globalThis.velvetEpisodes?.token === token && globalThis.velvetEpisodes.video === video &&
             !find('[role="dialog"],[role="alertdialog"],[data-uia="player-error"]');
         const wait = async (predicate, duration = 800) => {
             const deadline = performance.now() + duration;
@@ -66,8 +66,8 @@ package struct EpisodeReadout: Decodable {
             }
         };
         if (action === 'open') {
-            globalThis.iNetflixEpisodes?.close();
-            globalThis.iNetflixEpisodes = {token, video, close() {
+            globalThis.velvetEpisodes?.close();
+            globalThis.velvetEpisodes = {token, video, close() {
                 if (this.opened && location.pathname === expectedPath && video.isConnected &&
                     !find('[role="dialog"],[role="alertdialog"],[data-uia="player-error"]')) {
                     key(toggle() || video, 'Escape', 27);
@@ -76,7 +76,7 @@ package struct EpisodeReadout: Decodable {
             if (!toggle()) key(video, 'Tab', 9);
         }
         if (!active()) return;
-        const sheet = globalThis.iNetflixEpisodes;
+        const sheet = globalThis.velvetEpisodes;
         const button = await wait(toggle);
         if (!active()) return;
         const direct = action => find(action === 'next'
@@ -113,7 +113,7 @@ package struct EpisodeReadout: Decodable {
         if (!active()) return;
         if (menu) sheet.recognized = true;
         if (action === 'netflix' && (menu || enabled(button))) {
-            delete globalThis.iNetflixEpisodes;
+            delete globalThis.velvetEpisodes;
             return 'selected';
         }
 

@@ -2,13 +2,13 @@
 # Package the already-built, signed application, then verify both copies.
 set -euo pipefail
 cd "$(dirname "$0")"
-app="$PWD/build/iNetflix.app"
+app="$PWD/build/Velvet.app"
 info="$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw "$info")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 cmp "$info" Packaging/Info.plist
 codesign --verify --strict "$app"
-base="iNetflix-$version"
+base="Velvet-$version"
 work="$(mktemp -d "$PWD/.build/package-XXXXXXXX")"
 mounted=0
 cleanup() {
@@ -17,9 +17,9 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$work/stage" "$work/mount" "$work/extract"
-ditto "$app" "$work/stage/iNetflix.app"
+ditto "$app" "$work/stage/Velvet.app"
 ln -s /Applications "$work/stage/Applications"
-hdiutil create -quiet -volname "iNetflix $version" -srcfolder "$work/stage" -fs HFS+ -format UDZO "$work/$base.dmg"
+hdiutil create -quiet -volname "Velvet $version" -srcfolder "$work/stage" -fs HFS+ -format UDZO "$work/$base.dmg"
 hdiutil verify -quiet "$work/$base.dmg"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/mount" "$work/$base.dmg"
 mounted=1
@@ -28,7 +28,7 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$work/$base.zip"
 unzip -tq "$work/$base.zip"
 ditto -x -k "$work/$base.zip" "$work/extract"
 for source in mount extract; do
-    copy="$work/$source/iNetflix.app"
+    copy="$work/$source/Velvet.app"
     codesign --verify --strict --verbose=2 "$copy"
     diff -qr "$app" "$copy"
 done

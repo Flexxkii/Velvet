@@ -9,7 +9,7 @@ package enum LanguageReadout {
             window.addEventListener('volumechange', event => {
                 const video = event.target;
                 if (video instanceof HTMLVideoElement && !video.muted && video.volume > 0)
-                    delete video.iNetflixManualMutePath;
+                    delete video.velvetManualMutePath;
             }, true);
             window.addEventListener('click', event => {
                 if (!event.isTrusted || !/^\/watch\/\d+$/.test(location.pathname)) return;
@@ -19,11 +19,11 @@ package enum LanguageReadout {
                         /^(audio|subtitles)$/i.test(h.innerText.trim()) && h.nextElementSibling?.contains(target));
                 if (!track && !target.closest?.('\#(control)')) return;
                 \#(PlayerReadout.player)
-                if (video) video.iNetflixManualLanguagePath = location.pathname;
+                if (video) video.velvetManualLanguagePath = location.pathname;
                 if (video && track) {
-                    delete video.iNetflixReplay;
-                    delete video.iNetflixMuteCaptions;
-                    if (video.muted || video.volume === 0) video.iNetflixManualMutePath = location.pathname;
+                    delete video.velvetReplay;
+                    delete video.velvetMuteCaptions;
+                    if (video.muted || video.volume === 0) video.velvetManualMutePath = location.pathname;
                 }
             }, true);
         })();
@@ -35,38 +35,38 @@ package enum LanguageReadout {
         \#(PlayerReadout.player)
         if (!video || video.ended || location.pathname !== expectedPath) return false;
         if (blocked) return action === 'muteStart' || action === 'muteEnd' ? 'busy' : false;
-        if (action === 'restore' && video.iNetflixManualLanguagePath === expectedPath) return false;
+        if (action === 'restore' && video.velvetManualLanguagePath === expectedPath) return false;
         const muting = action === 'muteStart' || action === 'muteEnd';
         const replaying = action === 'replayStart' || action === 'replayEnd';
         const temporary = muting || replaying;
         const muted = () => video.muted || video.volume === 0;
-        const replay = video.iNetflixReplay;
+        const replay = video.velvetReplay;
         if (replaying && (!replay || replay.token !== replayToken || replay.path !== expectedPath)) return false;
         if (action === 'muteStart') {
-            if (!muted() || video.iNetflixManualMutePath === expectedPath) return false;
+            if (!muted() || video.velvetManualMutePath === expectedPath) return false;
             if (replay && !replay.temporary) return 'busy';
-            video.iNetflixMuteCaptions = {token: captionToken, path: expectedPath};
+            video.velvetMuteCaptions = {token: captionToken, path: expectedPath};
         }
-        const mute = video.iNetflixMuteCaptions;
+        const mute = video.velvetMuteCaptions;
         if (muting && (!mute || mute.token !== captionToken || mute.path !== expectedPath)) return 'changed';
         if (action === 'toggle' || (action === 'apply' && subtitles)) {
-            delete video.iNetflixReplay;
-            delete video.iNetflixMuteCaptions;
-            if (muted()) video.iNetflixManualMutePath = location.pathname;
+            delete video.velvetReplay;
+            delete video.velvetMuteCaptions;
+            if (muted()) video.velvetManualMutePath = location.pathname;
         }
 
         const request = {};
-        video.iNetflixLanguageRequest = request;
+        video.velvetLanguageRequest = request;
         const listener = new AbortController();
         const interrupt = event => { if (event.isTrusted) listener.abort(); };
         for (const kind of ['keydown', 'pointerdown', 'click']) {
             window.addEventListener(kind, interrupt, {capture: true, signal: listener.signal});
         }
-        const active = () => !listener.signal.aborted && video.iNetflixLanguageRequest === request &&
+        const active = () => !listener.signal.aborted && video.velvetLanguageRequest === request &&
             location.pathname === expectedPath && video.isConnected && visible(video) &&
             !video.ended && !video.error && !video.seeking && (action !== 'restore' || !video.paused) &&
-            (!replaying || video.iNetflixReplay === replay) &&
-            (!muting || video.iNetflixMuteCaptions === mute) && !playerObstructed();
+            (!replaying || video.velvetReplay === replay) &&
+            (!muting || video.velvetMuteCaptions === mute) && !playerObstructed();
         const shown = selector => [...document.querySelectorAll(selector)].filter(visible);
         // Netflix's open lists scroll independently. The selected language
         // can be outside the viewport while a window resize is settling.
@@ -205,7 +205,7 @@ package enum LanguageReadout {
                         replay.previous === label(off)) {
                         mute.previous = replay.previous;
                         mute.temporary = current;
-                        delete video.iNetflixReplay;
+                        delete video.velvetReplay;
                         return 'temporary';
                     }
                     return 'on';
@@ -213,12 +213,12 @@ package enum LanguageReadout {
                 let item = off;
                 if (current === label(off)) {
                     const options = items.filter(row => row !== off);
-                    const last = video.iNetflixLastSubtitle;
+                    const last = video.velvetLastSubtitle;
                     item = match(options, last?.path === expectedPath ? last.name : '') ||
                         match(options, prefs.seriesSubtitles) || match(options, subtitles) ||
                         match(options, prefs.fallbackSubtitles) || options[0];
                 } else {
-                    video.iNetflixLastSubtitle = {path: expectedPath, name: current};
+                    video.velvetLastSubtitle = {path: expectedPath, name: current};
                 }
                 wantedSubtitles = await select('subtitle', item);
                 if (temporary) {
@@ -249,9 +249,9 @@ package enum LanguageReadout {
                     if (open() && active() && !document.fullscreenElement) key(control, 'Escape', 27);
                 }
             }
-            if (muting && video.iNetflixMuteCaptions === mute &&
+            if (muting && video.velvetMuteCaptions === mute &&
                 (!mute.temporary || (action === 'muteEnd' && !alreadyOpen && (!muted() || releaseWhileMuted))))
-                delete video.iNetflixMuteCaptions;
+                delete video.velvetMuteCaptions;
             listener.abort();
         }
         """#

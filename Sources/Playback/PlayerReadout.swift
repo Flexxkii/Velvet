@@ -230,11 +230,11 @@ package enum PlayerReadout {
                 if (video) {
                     // Track short seeks between polls in the isolated world.
                     // The counter and its listener live only as long as this video.
-                    if (video.iNetflixSeekSequence === undefined) {
-                        video.iNetflixSeekSequence = 0;
-                        video.addEventListener('seeking', () => { video.iNetflixSeekSequence++; });
+                    if (video.velvetSeekSequence === undefined) {
+                        video.velvetSeekSequence = 0;
+                        video.addEventListener('seeking', () => { video.velvetSeekSequence++; });
                     }
-                    result.seekSequence = String(video.iNetflixSeekSequence);
+                    result.seekSequence = String(video.velvetSeekSequence);
                     result.position = String(video.currentTime);
                     if (Number.isFinite(video.duration)) result.duration = String(video.duration);
                     result.rate = String(video.playbackRate);

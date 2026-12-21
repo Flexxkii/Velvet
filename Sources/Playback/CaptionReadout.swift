@@ -4,10 +4,10 @@ package enum CaptionReadout {
     package static let appearance = #"""
         \#(PlayerReadout.player)
         if (!video || blocked || location.pathname !== expectedPath) return false;
-        const old = window.iNetflixCaptionSheet;
+        const old = window.velvetCaptionSheet;
         if (old) {
             document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== old.sheet);
-            delete window.iNetflixCaptionSheet;
+            delete window.velvetCaptionSheet;
         }
         if (!rules) return true;
         const sheet = new CSSStyleSheet();
@@ -19,19 +19,19 @@ package enum CaptionReadout {
             }
         `);
         document.adoptedStyleSheets.push(sheet);
-        window.iNetflixCaptionSheet = {sheet, token: captionToken};
+        window.velvetCaptionSheet = {sheet, token: captionToken};
         return true;
         """#
 
     package static let clear = #"""
         if (location.origin !== 'https://www.netflix.com') return;
-        const current = window.iNetflixCaptionSheet;
+        const current = window.velvetCaptionSheet;
         if (current?.token === captionToken) {
             document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== current.sheet);
-            delete window.iNetflixCaptionSheet;
+            delete window.velvetCaptionSheet;
         }
         for (const video of document.querySelectorAll('video')) {
-            if (video.iNetflixMuteCaptions?.token === captionToken) delete video.iNetflixMuteCaptions;
+            if (video.velvetMuteCaptions?.token === captionToken) delete video.velvetMuteCaptions;
         }
         """#
 }

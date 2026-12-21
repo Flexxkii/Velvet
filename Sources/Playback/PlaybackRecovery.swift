@@ -14,7 +14,7 @@ package struct PlaybackRecovery {
         if shouldOfferPlay { return "The video is paused. Try starting it without reloading." }
         switch waitingFor {
         case .loading(let percent): return "Netflix stopped loading at \(percent)%"
-        case .layout: return "iNetflix can’t recognize this player layout. Try Netflix’s controls first."
+        case .layout: return "Velvet can’t recognize this player layout. Try Netflix’s controls first."
         case .empty, .startup: return "No video yet. Check for a Netflix prompt or Play button before retrying."
         case .stalled, nil: return nil
         }

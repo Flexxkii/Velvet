@@ -7,7 +7,7 @@ package enum SmartReplayReadout {
             !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime) || video.currentTime < 1)
             return false;
         const repeating = typeof repeatSegment !== 'undefined' && repeatSegment;
-        const previous = video.iNetflixReplay;
+        const previous = video.velvetReplay;
         if (repeating && (!previous || previous.token !== replayToken || previous.path !== expectedPath ||
             video.currentTime < previous.start - 2 || video.currentTime >= previous.end)) return false;
         const end = repeating ? previous.end : video.currentTime;
@@ -17,13 +17,13 @@ package enum SmartReplayReadout {
         const paused = video.paused;
         const replay = repeating ? previous : {token: replayToken, path: expectedPath, start, end};
         replay.interrupted = false;
-        video.iNetflixReplay = replay;
-        video.iNetflixLanguageRequest = null;
+        video.velvetReplay = replay;
+        video.velvetLanguageRequest = null;
         const listener = new AbortController();
         const interrupt = event => { if (event.isTrusted) listener.abort(); };
         for (const kind of ['keydown', 'pointerdown', 'click'])
             window.addEventListener(kind, interrupt, {capture: true, signal: listener.signal});
-        const current = () => !listener.signal.aborted && !replay.interrupted && video.iNetflixReplay === replay &&
+        const current = () => !listener.signal.aborted && !replay.interrupted && video.velvetReplay === replay &&
             video.isConnected && visible(video) && location.pathname === expectedPath &&
             !video.error && !video.ended && !playerObstructed();
         const ready = async (test, timeout = 4000) => {
@@ -64,18 +64,18 @@ package enum SmartReplayReadout {
                 \#(LanguageReadout.command)
             };
             const result = await captions('replayStart');
-            if (video.iNetflixReplay !== replay || location.pathname !== expectedPath) return false;
+            if (video.velvetReplay !== replay || location.pathname !== expectedPath) return false;
             replay.started = true;
             return {start, end, captions: result || 'unavailable'};
         } finally {
             listener.abort();
-            if (video.iNetflixReplay === replay && !replay.started && !replay.temporary) delete video.iNetflixReplay;
+            if (video.velvetReplay === replay && !replay.started && !replay.temporary) delete video.velvetReplay;
         }
         """#
 
     package static let finish = #"""
         \#(PlayerReadout.player)
-        const replay = video?.iNetflixReplay;
+        const replay = video?.velvetReplay;
         if (!replay || replay.token !== replayToken || location.pathname !== expectedPath) return 'changed';
         if (blocked || !video.ended && video.currentTime >= replay.start - 2 && video.currentTime < replay.end)
             return 'waiting';
@@ -88,7 +88,7 @@ package enum SmartReplayReadout {
             result = await restore('replayEnd');
             return result;
         } finally {
-            if (result !== 'waiting' && video.iNetflixReplay === replay) delete video.iNetflixReplay;
+            if (result !== 'waiting' && video.velvetReplay === replay) delete video.velvetReplay;
         }
         """#
 
@@ -96,13 +96,13 @@ package enum SmartReplayReadout {
     // subtitle selection that's already been applied.
     package static let interrupt = #"""
         \#(PlayerReadout.player)
-        if (location.pathname === expectedPath && video?.iNetflixReplay?.token === replayToken)
-            video.iNetflixReplay.interrupted = true;
+        if (location.pathname === expectedPath && video?.velvetReplay?.token === replayToken)
+            video.velvetReplay.interrupted = true;
         """#
 
     package static let cancel = #"""
         \#(PlayerReadout.player)
-        if (location.pathname === expectedPath && video?.iNetflixReplay?.token === replayToken)
-            delete video.iNetflixReplay;
+        if (location.pathname === expectedPath && video?.velvetReplay?.token === replayToken)
+            delete video.velvetReplay;
         """#
 }

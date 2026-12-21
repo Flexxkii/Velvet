@@ -6,11 +6,11 @@ package enum CatalogueChrome {
         (() => {
             if (location.origin !== 'https://www.netflix.com') return;
             const catalogue = /^\/(browse|search|latest|games|title)(\/|$)/.test(location.pathname);
-            const installed = window.iNetflixCatalogueSheet;
+            const installed = window.velvetCatalogueSheet;
             if (!catalogue || !\#(sidebarVisible)) {
                 if (installed) {
                     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== installed);
-                    delete window.iNetflixCatalogueSheet;
+                    delete window.velvetCatalogueSheet;
                 }
                 return;
             }
@@ -27,7 +27,7 @@ package enum CatalogueChrome {
                 ) { visibility: hidden !important; }
             `);
             document.adoptedStyleSheets.push(sheet);
-            window.iNetflixCatalogueSheet = sheet;
+            window.velvetCatalogueSheet = sheet;
         })()
         """#
     }

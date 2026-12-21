@@ -1,0 +1,598 @@
+import Combine
+import SwiftUI
+import WebKit
+import Playback
+
+@MainActor
+final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
+    static let home = Catalogue.home.url
+    static let episode = URL(string: "https://www.netflix.com/watch/81236554")!
+
+    let webView: CinemaWebView
+    weak var replay: SmartReplay?
+    private var urlObserver: AnyCancellable?
+    @Published private(set) var url: URL? {
+        didSet {
+            if library != nil && NetflixURL.isPlayer(oldValue) != isPlayer {
+                webView.setAllMediaPlaybackSuspended(accessLocked || !isPlayer, completionHandler: nil)
+            }
+            if NetflixURL.isPlayer(oldValue), !isPlayer { returnSection = nil }
+            if NetflixURL.isPlayer(oldValue), NetflixURL.isPlayer(url), oldValue?.path != url?.path {
+                // A Netflix episode change can replace the video in place
+                // between successive samples of an uninterrupted session.
+                wasPlaying = false
+                transportPaused = false
+            }
+            if let selection = episodeSelection, selection.path != url?.path { episodeSelection = nil }
+        }
+    }
+    @Published private(set) var loading = false
+    @Published private(set) var progress = 0.0
+    @Published private(set) var document = 0
+    @Published private(set) var fullscreenState = WKWebView.FullscreenState.notInFullscreen
+    @Published private(set) var canGoBack = false
+    @Published private(set) var canGoForward = false
+    @Published private(set) var failure: String?
+    private var retryURL = home
+    private var pendingPosition: (point: ResumePoint, onlyAtStart: Bool, document: Int)?
+    private var seekAttempts = 0
+    @Published var sheet: AppSheet?
+    @Published private(set) var library: LibrarySection?
+    private(set) var transportPaused = false
+    private var wasPlaying = false
+    @Published var episodeRequest: EpisodeRequest?
+    var episodeSelection: EpisodeSelection?
+    let quickAdd = QuickAddHandler()
+    let search = NetflixSearchSession()
+    let homeState = HomeState()
+    @Published var dockCollapsed = false
+    var playerInset: CGFloat { embeddedPlayer ? (dockCollapsed ? 158 : 240) : 0 }
+    @Published private(set) var browsingRevision = 0
+    var embeddedPlayer: Bool {
+        library != nil && isPlayer && !accessLocked && failure == nil && fullscreenState == .notInFullscreen
+    }
+    private var returnSection: LibrarySection?
+    var previewRequest: PreviewRequest?
+    var cataloguePlayback: CataloguePlayback?
+    @Published private(set) var accessLocked = UserDefaults.standard.bool(forKey: AppLock.key)
+
+    func lockContent() {
+        accessLocked = true
+        resetBrowsing()
+        nextSheet = nil
+        previewHandoff = nil
+        sheet = nil
+        notice = nil
+        episodeRequest = nil
+        episodeSelection = nil
+        previewRequest = nil
+        cataloguePlayback = nil
+        cancelPendingSeek()
+        webView.isHidden = true
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        webView.closeAllMediaPresentations(completionHandler: nil)
+    }
+
+    func unlockContent() {
+        guard accessLocked else { return }
+        accessLocked = false
+        webView.isHidden = false
+        if url == nil { load(Self.home) }
+        else if library == nil || embeddedPlayer { webView.setAllMediaPlaybackSuspended(false, completionHandler: nil) }
+    }
+
+    func cancelPendingSeek() {
+        pendingPosition = nil
+        pendingScene = nil
+        requestedPlay = nil
+    }
+
+    func observeTransport(_ reading: Reading) {
+        if reading.playingVideo != wasPlaying {
+            wasPlaying = reading.playingVideo
+            if wasPlaying { transportPaused = false }
+        }
+    }
+
+    func resetBrowsing() {
+        search.reset()
+        homeState.reset()
+        browsingRevision += 1
+        returnSection = nil
+        dockCollapsed = false
+    }
+
+    func showLibrary(_ section: LibrarySection) {
+        guard !accessLocked, fullscreenState == .notInFullscreen else { return }
+        guard episodeRequest == nil else { showNotice("Finishing the queued episode selection…"); return }
+        if library == nil {
+            webView.window?.makeFirstResponder(nil)
+            if !isPlayer {
+                webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            }
+        }
+        library = section
+    }
+
+    func closeLibrary() {
+        guard !accessLocked, library != nil else { return }
+        if isPlayer { returnSection = library }
+        library = nil
+        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        webView.window?.makeFirstResponder(webView)
+    }
+
+    func preparePreviewPlayback() async {
+        guard !accessLocked, library != nil else { return }
+        returnSection = library
+        library = nil
+        await webView.setAllMediaPlaybackSuspended(false)
+    }
+
+    private var nextSheet: AppSheet?
+    private var previewHandoff: (() -> Void)?
+
+    // Let WebKit finish leaving the suspended catalogue and let the sheet
+    // release keyboard focus before opening the verified Netflix watch URL.
+    func playAfterDismissal(_ target: CataloguePlayback, history: WatchHistory) {
+        guard !accessLocked, sheet == .title, target.profile == history.profileKey,
+              target.destination != nil else { return }
+        previewHandoff = { [weak self, weak history, document, url] in
+            guard let self, !self.accessLocked, self.document == document, self.url == url,
+                  history?.profileKey == target.profile, target.expires > .now,
+                  let destination = target.destination else { return }
+            self.webView.window?.makeFirstResponder(self.webView)
+            self.load(destination)
+            self.cataloguePlayback = target
+        }
+        sheet = nil
+    }
+
+    @Published private(set) var notice: String?
+    private var noticeTask: Task<Void, Never>?
+    private struct SceneRequest {
+        let item: RecentTitle
+        let document: Int
+        let expires = ContinuousClock.now + .seconds(25)
+        var attempts = 0
+        let id = UUID()
+        var sent = false
+        var attemptedBuffer = false
+        var label = "Bookmark"
+    }
+    private var pendingScene: SceneRequest?
+    private var requestedPlay: (path: String, document: Int, expires: ContinuousClock.Instant)?
+
+    func showNotice(_ message: String) {
+        noticeTask?.cancel()
+        notice = message
+        noticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.notice = nil
+        }
+    }
+
+    func presentAfterDismissal(_ target: AppSheet) {
+        if sheet == nil { sheet = target }
+        else { nextSheet = target; sheet = nil }
+    }
+
+    func didDismissSheet() {
+        guard !accessLocked else { return }
+        if let previewHandoff {
+            self.previewHandoff = nil
+            previewHandoff()
+        } else if let nextSheet {
+            self.nextSheet = nil
+            sheet = nextSheet
+        } else if library == nil {
+            webView.window?.makeFirstResponder(webView)
+        }
+    }
+
+    var failedPlayer: Bool { failure != nil && NetflixURL.isPlayer(retryURL) }
+    var requestedPath: String? { failedPlayer ? retryURL.path : (isPlayer ? url?.path : nil) }
+
+    var isPlayer: Bool { NetflixURL.isPlayer(url) }
+    // Element fullscreen moves the web view to a separate WebKit-owned window.
+    var canShowInfo: Bool { !accessLocked && library == nil && isPlayer && failure == nil && fullscreenState == .notInFullscreen }
+
+    var title: String {
+        if isPlayer { return "Now Watching" }
+        if let page = Catalogue(url: url) { return page.name }
+        if Catalogue.query(in: url) != nil { return "Search Results" }
+        return url?.host ?? "Velvet"
+    }
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.preferences.isElementFullscreenEnabled = true
+        config.websiteDataStore = .default()
+        config.userContentController.addUserScript(WKUserScript(
+            source: PlayerReadout.shortcuts + ";\n" + LanguageReadout.manualChoices, injectionTime: .atDocumentStart,
+            forMainFrameOnly: true, in: .defaultClient))
+        config.userContentController.add(quickAdd, contentWorld: .defaultClient, name: "queueCard")
+        config.userContentController.addUserScript(WKUserScript(
+            source: CardReadout.listener, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        webView = CinemaWebView(frame: .zero, configuration: config)
+        super.init()
+        webView.navigationDelegate = self
+        quickAdd.browser = self
+        webView.allowsBackForwardNavigationGestures = true
+        webView.underPageBackgroundColor = .black
+        urlObserver = webView.publisher(for: \.url).removeDuplicates().sink { [weak self] value in
+            self?.url = value
+        }
+        webView.publisher(for: \.isLoading).removeDuplicates().assign(to: &$loading)
+        webView.publisher(for: \.fullscreenState).removeDuplicates().assign(to: &$fullscreenState)
+        webView.publisher(for: \.estimatedProgress).removeDuplicates().assign(to: &$progress)
+        webView.publisher(for: \.canGoBack).removeDuplicates().assign(to: &$canGoBack)
+        webView.publisher(for: \.canGoForward).removeDuplicates().assign(to: &$canGoForward)
+        load(Self.home)
+    }
+
+    func load(_ destination: URL) {
+        guard !accessLocked else { return }
+        cataloguePlayback = nil
+        episodeRequest = nil
+        episodeSelection = nil
+        let origin = library
+        closeLibrary()
+        if NetflixURL.isPlayer(destination) {
+            if let origin { returnSection = origin }
+        } else { returnSection = nil }
+        transportPaused = false
+        pendingPosition = nil
+        pendingScene = nil
+        requestedPlay = nil
+        notice = nil
+        failure = nil
+        webView.load(URLRequest(url: destination))
+    }
+
+    func open(_ destination: Catalogue) {
+        load(destination.url)
+    }
+
+    var hasReturnSection: Bool { returnSection != nil && isPlayer }
+
+    func back() {
+        episodeRequest = nil
+        episodeSelection = nil
+        if library != nil {
+            closeLibrary()
+            returnSection = nil
+        } else if isPlayer, let section = returnSection {
+            returnSection = nil
+            showLibrary(section)
+        }
+        else { webView.goBack() }
+    }
+
+    func forward() {
+        episodeRequest = nil
+        episodeSelection = nil
+        webView.goForward()
+    }
+
+    func reload() {
+        episodeRequest = nil
+        episodeSelection = nil
+        closeLibrary()
+        if failure != nil { load(retryURL) }
+        else if url == nil { load(Self.home) }
+        else { webView.reload() }
+    }
+
+    func play(_ item: SavedTitle) {
+        guard item.valid, !item.catalogue, !accessLocked else { return }
+        if item.path == url?.path, isPlayer, failure == nil { closeLibrary(); transport(.play); return }
+        load(item.url)
+        requestedPlay = (item.id, document + 1, .now + .seconds(12))
+    }
+
+    func resume(_ title: RecentTitle) {
+        if title.completed == true { play(SavedTitle(title)); return }
+        if title.url.path == url?.path, isPlayer, failure == nil {
+            closeLibrary()
+            transport(.play)
+        } else {
+            load(title.url)
+            pendingPosition = (title.point, true, document + 1)
+            requestedPlay = (title.id, document + 1, .now + .seconds(12))
+        }
+    }
+
+    func open(scene: SceneBookmark) {
+        guard scene.item.point.valid else { return }
+        let samePlayer = isPlayer && !loading && failure == nil && url?.path == scene.item.id
+        if samePlayer { closeLibrary() } else { load(scene.item.url) }
+        pendingPosition = nil
+        pendingScene = SceneRequest(item: scene.item, document: samePlayer ? document : document + 1)
+        if !samePlayer { requestedPlay = (scene.item.id, document + 1, .now + .seconds(12)) }
+    }
+
+    // A library click can land on Netflix's initial Play screen. Honor that
+    // request once, before the first playing sample, never after a user pause.
+    func startRequestedTitleIfPaused(_ sample: Reading) {
+        guard let request = requestedPlay, sample.state == "Paused", request.document == document,
+              request.path == requestedPath, ContinuousClock.now < request.expires else { return }
+        requestedPlay = nil
+        transport(.play)
+    }
+
+    func seek(to seconds: Double, duration: Double) {
+        guard canShowInfo, !loading, let path = requestedPath, webView.url?.path == path,
+              let point = ResumePoint(path: path, position: seconds, duration: duration) else { return }
+        replay?.interruptStart()
+        pendingPosition = nil
+        pendingScene = SceneRequest(item: RecentTitle(name: "", point: point), document: document, label: "Seek")
+    }
+
+    func setVolume(_ fraction: Double) {
+        guard canShowInfo, !loading, let path = requestedPath, webView.url?.path == path,
+              (0...1).contains(fraction) else { return }
+        webView.callAsyncJavaScript(PlayerReadout.player + """
+            if (blocked || !video || location.pathname !== expectedPath) return;
+            if (level > 0) video.volume = level;
+            video.muted = level === 0;
+            """, arguments: ["level": fraction, "expectedPath": path],
+            in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private func applyingScene(to sample: Reading) -> Bool {
+        guard let scene = pendingScene else { return false }
+        let point = scene.item.point
+        guard ContinuousClock.now < scene.expires, sample.state != "Ended" else {
+            pendingScene = nil
+            showNotice("Use the timeline to reach \(point.timestamp).")
+            return false
+        }
+        guard document >= scene.document else { return true }
+        guard document == scene.document, isPlayer, url?.path == point.path else {
+            pendingScene = nil
+            return false
+        }
+        guard sample.playingVideo || sample.state == "Paused",
+              let position = sample.position, let duration = sample.duration else { return true }
+        if abs(duration - point.duration) < 2, abs(position - point.position) <= 2 {
+            pendingScene = nil
+            showNotice("\(scene.label) · \(point.timestamp)")
+            return false
+        }
+        guard abs(duration - point.duration) < 2, scene.attempts < 5 else {
+            pendingScene = nil
+            showNotice("Netflix couldn’t seek to \(point.timestamp). Use the timeline to reach this scene.")
+            return false
+        }
+        pendingScene?.attempts += 1
+        let useBuffer = scene.attempts >= 3
+        if !scene.sent || (useBuffer && !scene.attemptedBuffer) {
+            pendingScene?.sent = true
+            pendingScene?.attemptedBuffer = useBuffer
+            webView.callAsyncJavaScript(PlayerReadout.sceneSeek, arguments: [
+                "seconds": point.position, "length": point.duration, "expectedPath": point.path, "fallback": useBuffer
+            ], in: nil, in: .defaultClient) { [weak self, document] result in
+                guard let self, document == self.document, self.pendingScene?.id == scene.id else { return }
+                if case .success(let value) = result {
+                    if value as? Bool == true { return }
+                    if value as? String == "interrupted" {
+                        self.pendingScene = nil
+                        return
+                    }
+                }
+                self.pendingScene?.sent = false
+            }
+        }
+        return true
+    }
+
+    func retry(at point: ResumePoint?) {
+        let path = requestedPath
+        let scene = pendingScene.flatMap { $0.item.id == path ? $0 : nil }
+        let resume = pendingPosition.flatMap { $0.point.path == path ? $0 : nil }
+        let shouldStart = requestedPlay?.path == path && !transportPaused
+        let restore = point.flatMap { $0.path == path && $0.valid ? $0 : nil }
+        pendingPosition = nil
+        pendingScene = nil
+        reload()
+        if let scene {
+            pendingScene = SceneRequest(item: scene.item, document: document + 1, label: scene.label)
+        } else if let resume {
+            pendingPosition = (resume.point, resume.onlyAtStart, document + 1)
+        } else if let restore {
+            pendingScene = SceneRequest(item: RecentTitle(name: "", point: restore), document: document + 1,
+                                        label: "Resumed")
+        }
+        if let path, shouldStart || restore != nil {
+            requestedPlay = (path, document + 1, .now + .seconds(18))
+        }
+    }
+
+    /// Avoid persisting startup samples over the saved position while
+    /// WebKit is still preparing its seekable range.
+    func applyingPosition(to sample: Reading) -> Bool {
+        if sample.playingVideo && requestedPlay?.document == document { requestedPlay = nil }
+        if pendingScene != nil { return applyingScene(to: sample) }
+        guard let pendingPosition else { return false }
+        guard document >= pendingPosition.document else { return true }
+        let point = pendingPosition.point
+        guard document == pendingPosition.document, isPlayer, url?.path == point.path, seekAttempts < 5 else {
+            self.pendingPosition = nil
+            return false
+        }
+        guard sample.playingVideo, let seconds = sample.position, let duration = sample.duration else { return true }
+        guard abs(duration - point.duration) < 2, abs(seconds - point.position) >= 5,
+              !pendingPosition.onlyAtStart || seconds <= 5 else {
+            self.pendingPosition = nil
+            return false
+        }
+        seekAttempts += 1
+        webView.callAsyncJavaScript(PlayerReadout.restore, arguments: [
+            "seconds": point.position, "length": point.duration,
+            "onlyAtStart": pendingPosition.onlyAtStart, "expectedPath": point.path
+        ], in: nil, in: .defaultClient) { [weak self, document] result in
+            guard let self, document == self.document, self.pendingPosition?.point == point else { return }
+            if case .success(let value) = result, value as? Bool == true { self.pendingPosition = nil }
+        }
+        return true
+    }
+
+    func transport(_ command: TransportCommand) {
+        guard !accessLocked, library == nil || embeddedPlayer, isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
+        if command == .pause || command == .toggle || command == .play {
+            transportPaused = command == .pause || (command == .toggle && wasPlaying)
+            if transportPaused { requestedPlay = nil; replay?.interruptStart() }
+        }
+        if command == .backward || command == .forward { replay?.interruptStart(); pendingPosition = nil; pendingScene = nil }
+        webView.callAsyncJavaScript(PlayerReadout.transport,
+            arguments: ["action": command.rawValue, "expectedPath": url.path, "interval": SkipInterval.seconds(for: command)],
+            in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func pausePlayback() {
+        guard isPlayer, failure == nil, webView.url == url else { return }
+        replay?.interruptStart()
+        requestedPlay = nil
+        transportPaused = true
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        // Only Netflix can take over the app window. Subframes retain WebKit's normal policy.
+        if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
+        guard let destination = action.request.url, NetflixURL.allows(destination) else {
+            decisionHandler(.cancel)
+            return
+        }
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            view.load(action.request)
+            return
+        }
+        retryURL = destination
+        decisionHandler(.allow)
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        guard response.isForMainFrame else { decisionHandler(.allow); return }
+        guard response.canShowMIMEType, let url = response.response.url, NetflixURL.allows(url) else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    private var sidebarVisible = true
+
+    // A new document needs its own sheet. History changes inside the same
+    // document are handled by CinemaWindow's URL observation.
+    func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+        document += 1
+        episodeSelection = nil
+        transportPaused = false
+        wasPlaying = false
+        notice = nil
+        if let pendingScene, view.url?.path != pendingScene.item.id { self.pendingScene = nil }
+        seekAttempts = 0
+        if let pendingPosition, view.url?.path != pendingPosition.point.path { self.pendingPosition = nil }
+        updateCatalogue(sidebarVisible: sidebarVisible)
+    }
+
+    func updateCatalogue(sidebarVisible: Bool) {
+        self.sidebarVisible = sidebarVisible
+        guard webView.url?.host == "www.netflix.com" else { return }
+        webView.evaluateJavaScript(CatalogueChrome.script(sidebarVisible: sidebarVisible),
+                                   in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        failure = nil
+    }
+
+    static func message(for error: Error) -> String {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet: "Your Mac is offline. Reconnect to load Netflix."
+        case .networkConnectionLost: "The connection to Netflix was interrupted. Check your connection and try again."
+        case .timedOut: "Netflix took too long to respond. Try again in a moment."
+        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: "This network couldn’t reach Netflix. Check your connection."
+        default: error.localizedDescription
+        }
+    }
+
+    func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: any Error) {
+        if (error as NSError).code != NSURLErrorCancelled { failure = Self.message(for: error) }
+    }
+
+    func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        webView(view, didFailProvisionalNavigation: navigation, withError: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        failure = "The player stopped responding. Reload to continue."
+    }
+}
+
+final class CinemaWebView: WKWebView {
+    weak var controls: WindowControls?
+    weak var owner: Browser?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard owner?.accessLocked != true else { return false }
+        // Netflix consumes modified F and M as full screen and mute. Route Mac
+        // equivalents first, leaving plain F and M with the player.
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if fullscreenState == .notInFullscreen, let controls {
+            if key == "f", flags == [.control, .command] {
+                if !event.isARepeat { controls.toggleFullScreen() }
+                return true
+            }
+            if owner?.sheet == nil, let key {
+                let action = PlaybackShortcuts.action(key: key, flags: flags)
+                if action == .cinema, let owner, controls.canToggleCinema(in: owner) {
+                    if !event.isARepeat { controls.toggleCinema() }
+                    return true
+                }
+                // Handle the window toggle locally, even before the menu is installed.
+                if action == .mini, NetflixURL.isPlayer(url), owner?.canShowInfo != false,
+                   !controls.minimized {
+                    if !event.isARepeat { controls.toggleMiniPlayer() }
+                    return true
+                }
+                if action != nil || (flags == .command && !controls.miniPlayer && ["k", "e", "b"].contains(key)) {
+                    if event.isARepeat { return true }
+                    return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+                }
+            }
+            if flags == .command, let owner, key == "/" || key == "l" {
+                if !event.isARepeat { owner.sheet = key == "/" ? .shortcuts : .link }
+                return true
+            }
+            if flags == .command && key == "f" {
+                if !controls.miniPlayer { owner?.showSearch() }
+                return true
+            }
+            if key == "m" && flags == .command && !controls.fullScreen {
+                window?.performMiniaturize(nil)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+struct PlayerView: NSViewRepresentable {
+    let browser: Browser
+    let controls: WindowControls
+    func makeNSView(context: Context) -> WKWebView {
+        browser.webView.controls = controls
+        browser.webView.owner = browser
+        return browser.webView
+    }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+}
