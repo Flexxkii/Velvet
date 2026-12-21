@@ -111,6 +111,7 @@ private struct CinemaWindow: View {
     @AppStorage("autoFullScreen") private var autoFullScreen = false
     @ObservedObject var session: PlaybackSession
     @StateObject private var immersion = ImmersivePlayback()
+    @State private var launchTimedOut = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var sidebarVisible: Bool { controls.columns != .detailOnly }
@@ -150,7 +151,7 @@ private struct CinemaWindow: View {
         }
     }
 
-    private var cinema: some View {
+    private var splitView: some View {
         NavigationSplitView(columnVisibility: $controls.columns) {
             Sidebar(browser: browser, controls: controls, history: recent)
                 .privacyCurtain(concealed)
@@ -235,6 +236,28 @@ private struct CinemaWindow: View {
                 .toolbar { navigationToolbar }
         }
         .navigationSplitViewStyle(.balanced)
+    }
+
+    private var cinema: some View {
+        ZStack {
+            // Give WebKit a turn on the main run loop to start navigation
+            // before laying out the sidebar and toolbar. Keep the session,
+            // window and lock observers attached throughout.
+            if browser.hasStartedNavigation || launchTimedOut {
+                splitView
+            } else {
+                Color.black
+                    .overlay(alignment: .top) {
+                        ProgressView(value: browser.progress).progressViewStyle(.linear)
+                            .accessibilityLabel("Loading Netflix")
+                    }
+                    .task {
+                        // Keep the controls available even if WebKit never calls back.
+                        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                        launchTimedOut = true
+                    }
+            }
+        }
         .frame(minWidth: controls.minimum.width, minHeight: controls.minimum.height)
         .background(WindowReader(attach: controls.attach))
         .overlay { CinemaTransitionCurtain(controls: controls) }
