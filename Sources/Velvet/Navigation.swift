@@ -104,6 +104,15 @@ struct Sidebar: View {
             .buttonStyle(.plain)
             .help("Velvet settings (⌘,)")
         }
+        .background {
+            if appearance == .oled && controls.columns != .detailOnly {
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        controls.fullScreenToolbar.oledSidebarWidth = width
+                    }
+                    .onDisappear { controls.fullScreenToolbar.oledSidebarWidth = 0 }
+            }
+        }
     }
 
     @ViewBuilder private func content(for section: SidebarSection, excluding hidden: Set<String>) -> some View {
