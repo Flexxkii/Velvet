@@ -78,7 +78,8 @@ struct LibraryDataControls: View {
     @ObservedObject var history: WatchHistory
     @AppStorage("libraryBackups") private var backups = false
     @State private var message: String?
-    @State private var pending: (data: Data, key: String)?
+    @State private var pending: (archive: LibraryArchive, key: String)?
+    @State private var operation: Task<Void, Never>?
     @State private var confirm = false
     @State private var confirmClear = false
     @State private var confirmRestore = false
@@ -94,12 +95,14 @@ struct LibraryDataControls: View {
                     .confirmationDialog("Restore the previous copy of this library?", isPresented: $confirmRestore,
                                         presenting: history.profileKey) { key in
                         Button("Restore", role: .destructive) {
-                            perform("Restored this profile’s previous library.") { try history.restoreBackup(for: key) }
+                            perform("Restored this profile’s previous library.", for: key) { allowed in
+                                try await history.restoreBackup(for: key, allowed: allowed)
+                            }
                         }
                     } message: { _ in
                         Text("This replaces the active profile’s library. The current version becomes its next backup.")
                     }
-            }.disabled(!history.recognized)
+            }.disabled(!history.recognized || operation != nil)
             Toggle("Keep a local backup before library changes", isOn: $backups)
                 .onChange(of: backups) {
                     if backups { history.snapshot() } else { history.clearBackups() }
@@ -118,42 +121,65 @@ struct LibraryDataControls: View {
         }
         .confirmationDialog("Merge this library into the active profile?", isPresented: $confirm, presenting: pending) { item in
             Button("Merge") {
-                perform("Merged the library into this profile.") { try history.importArchive(item.data, for: item.key) }
+                perform("Merged the library into this profile.", for: item.key) { allowed in
+                    try await history.importArchive(item.archive, for: item.key, allowed: allowed)
+                }
                 pending = nil
             }
         } message: { _ in Text("Local entries take priority. Watch history is imported only when enabled.") }
-        .onChange(of: history.profileKey) { message = nil; pending = nil; confirm = false; confirmRestore = false }
+        .onChange(of: history.profileKey) {
+            operation?.cancel()
+            message = nil
+            pending = nil
+            confirm = false
+            confirmRestore = false
+        }
+        .onDisappear { operation?.cancel() }
     }
 
-    private func perform(_ success: String, work: () throws -> Void) {
-        guard !browser.accessLocked else { return }
-        do { try work(); message = success } catch { message = error.localizedDescription }
+    private func perform(_ success: String?, for key: String, work: @escaping @MainActor (() -> Bool) async throws -> Void) {
+        guard operation == nil, !browser.accessLocked, history.profileKey == key else { return }
+        let revision = browser.browsingRevision
+        message = nil
+        operation = Task {
+            defer { operation = nil }
+            let allowed = {
+                !Task.isCancelled && !browser.accessLocked && browser.browsingRevision == revision && history.profileKey == key
+            }
+            do {
+                try await work(allowed)
+                if allowed() { message = success }
+            } catch {
+                if allowed() { message = error.localizedDescription }
+            }
+        }
     }
 
     private func choose(export: Bool) {
         guard !browser.accessLocked, let key = history.profileKey else { return }
         let panel: NSSavePanel = export ? NSSavePanel() : NSOpenPanel()
         panel.allowedContentTypes = [.json]
-        if export { panel.nameFieldStringValue = "Velvet Library.json" }
+        if export {
+            panel.nameFieldStringValue = "Velvet Library.json"
+            do { try history.archive.checkImportLimits() }
+            catch { panel.message = "This library is too large to reimport. You can still save a readable copy." }
+        }
         // The app can lock while the system file panel is open.
         guard panel.runModal() == .OK, !browser.accessLocked, history.profileKey == key, let url = panel.url else { return }
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
         if export {
-            perform("Exported this profile’s library.") {
-                let data = try JSONEncoder().encode(history.archive)
-                _ = try LibraryArchive.decode(data)
-                try data.write(to: url, options: .atomic)
-            }
-        } else {
             do {
-                let file = try FileHandle(forReadingFrom: url)
-                defer { try? file.close() }
-                let data = try file.read(upToCount: LibraryArchive.maxBytes + 1) ?? Data()
-                _ = try LibraryArchive.decode(data)
-                pending = (data, key)
-                confirm = true
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                try history.archive.exportData().write(to: url, options: .atomic)
+                message = "Exported this profile’s library."
             } catch { message = error.localizedDescription }
+        } else {
+            perform(nil, for: key) { allowed in
+                let archive = try await LibraryArchive.read(from: url)
+                guard allowed() else { return }
+                pending = (archive, key)
+                confirm = true
+            }
         }
     }
 }

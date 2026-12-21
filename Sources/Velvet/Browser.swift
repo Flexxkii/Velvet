@@ -8,7 +8,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     static let home = Catalogue.home.url
     static let episode = URL(string: "https://www.netflix.com/watch/81236554")!
 
-    let webView: CinemaWebView
+    // The persistent website data store is created only after the launch gate opens.
+    private(set) lazy var webView = makeWebView()
     weak var replay: SmartReplay?
     private var urlObserver: AnyCancellable?
     private var checkingReturnTo: URL?
@@ -69,7 +70,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     private var returnSection: LibrarySection?
     var previewRequest: PreviewRequest?
     var cataloguePlayback: CataloguePlayback?
-    @Published private(set) var accessLocked = AppLock.isRequired()
+    @Published private(set) var accessLocked = true
 
     func lockContent() {
         accessLocked = true
@@ -245,7 +246,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         return url?.host ?? "Velvet"
     }
 
-    override init() {
+    private func makeWebView() -> CinemaWebView {
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = true
         config.websiteDataStore = .default()
@@ -255,8 +256,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         config.userContentController.add(quickAdd, contentWorld: .defaultClient, name: "queueCard")
         config.userContentController.addUserScript(WKUserScript(
             source: CardReadout.listener, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
-        webView = CinemaWebView(frame: .zero, configuration: config)
-        super.init()
+        let webView = CinemaWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         quickAdd.browser = self
         webView.allowsBackForwardNavigationGestures = true
@@ -269,7 +269,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         webView.publisher(for: \.estimatedProgress).removeDuplicates().assign(to: &$progress)
         webView.publisher(for: \.canGoBack).removeDuplicates().assign(to: &$canGoBack)
         webView.publisher(for: \.canGoForward).removeDuplicates().assign(to: &$canGoForward)
-        load(Self.home)
+        return webView
     }
 
     func load(_ destination: URL) {
