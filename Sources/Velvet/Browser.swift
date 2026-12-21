@@ -11,15 +11,24 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     let webView: CinemaWebView
     weak var replay: SmartReplay?
     private var urlObserver: AnyCancellable?
+    private var checkingReturnTo: URL?
     private var catalogueSwitch: Task<Void, Never>? {
-        willSet { catalogueSwitch?.cancel() }
+        willSet {
+            catalogueSwitch?.cancel()
+            checkingReturnTo = nil
+        }
     }
+    private var switchingSections: Bool { catalogueSwitch != nil && (checkingReturnTo == nil || checkingReturnTo != url) }
+    @Published private var openingPlayer: UUID?
+    private var catalogueReturn: (player: URL, catalogue: URL, played: Bool)?
     @Published private(set) var url: URL? {
         didSet {
-            catalogueSwitch = nil
+            // Keep the return check alive until the old player has gone.
+            if checkingReturnTo == nil || checkingReturnTo != url { catalogueSwitch = nil }
             if library != nil && NetflixURL.isPlayer(oldValue) != isPlayer {
                 webView.setAllMediaPlaybackSuspended(accessLocked || !isPlayer, completionHandler: nil)
             }
+            if url != catalogueReturn?.player { catalogueReturn = nil }
             if NetflixURL.isPlayer(oldValue), !isPlayer { returnSection = nil }
             if NetflixURL.isPlayer(oldValue), NetflixURL.isPlayer(url), oldValue?.path != url?.path {
                 // A Netflix episode change can replace the video in place
@@ -102,6 +111,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func observeTransport(_ reading: Reading) {
+        // A mounted player can still fail before the first frame. Do not
+        // carry a stalled page into the viewer's next attempt from Browse.
+        if reading.playingVideo, catalogueReturn?.player == url {
+            catalogueReturn?.played = true
+        }
         if reading.playingVideo != wasPlaying {
             wasPlaying = reading.playingVideo
             if wasPlaying { transportPaused = false }
@@ -109,6 +123,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func resetBrowsing() {
+        cancelPlayerOpening()
+        catalogueReturn = nil
         catalogueSwitch = nil
         search.reset()
         homeState.reset()
@@ -213,11 +229,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     var failedPlayer: Bool { failure != nil && NetflixURL.isPlayer(retryURL) }
-    var requestedPath: String? { failedPlayer ? retryURL.path : (isPlayer ? url?.path : nil) }
+    var requestedPath: String? {
+        guard openingPlayer == nil else { return nil }
+        return failedPlayer ? retryURL.path : (isPlayer ? url?.path : nil)
+    }
 
     var isPlayer: Bool { NetflixURL.isPlayer(url) }
     // Element fullscreen moves the web view to a separate WebKit-owned window.
-    var canShowInfo: Bool { !accessLocked && library == nil && isPlayer && failure == nil && fullscreenState == .notInFullscreen }
+    var canShowInfo: Bool { openingPlayer == nil && !accessLocked && library == nil && isPlayer && failure == nil && fullscreenState == .notInFullscreen }
 
     var title: String {
         if isPlayer { return "Now Watching" }
@@ -255,16 +274,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func load(_ destination: URL) {
         guard !accessLocked else { return }
-        // Stop an outgoing autoplay preview before releasing the catalogue's
-        // media suspension. Otherwise it can start again during the handoff.
-        if library != nil, NetflixURL.isPlayer(destination), Catalogue(url: url) != nil {
-            webView.pauseAllMediaPlayback(completionHandler: nil)
-        }
         prepareNavigation(to: destination)
         webView.load(URLRequest(url: destination))
     }
 
     private func prepareNavigation(to destination: URL) {
+        openingPlayer = nil
+        catalogueReturn = nil
+        // Stop an outgoing autoplay preview before releasing the catalogue's
+        // media suspension. Otherwise it can start again during the handoff.
+        if library != nil, NetflixURL.isPlayer(destination), Catalogue(url: url) != nil {
+            webView.pauseAllMediaPlayback(completionHandler: nil)
+        }
         catalogueSwitch = nil
         cataloguePlayback = nil
         episodeRequest = nil
@@ -287,11 +308,17 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         let target = destination.url
         // An earlier click may still be waiting for Netflix to update history.
         // Supersede that document instead of racing it with another click.
-        guard catalogueSwitch == nil, document > 0, !webView.isLoading, failure == nil, sheet == nil,
-              let source = url, source == webView.url, Catalogue(url: source)?.url == source else {
+        guard !switchingSections, document > 0, !webView.isLoading, failure == nil, sheet == nil,
+              let source = url, source == webView.url else {
             load(target)
             return
         }
+        // Returning through the actual history item preserves the initialized
+        // catalogue. A redirect, new document or different section cannot reuse it.
+        let canReturn = catalogueReturn?.played == true && catalogueReturn?.player == source &&
+            catalogueReturn?.catalogue == target &&
+            webView.backForwardList.backItem?.url == target && webView.backForwardList.currentItem?.url == source
+        guard canReturn || Catalogue(url: source)?.url == source else { load(target); return }
         if source == target {
             if library != nil { closeLibrary() }
             else { load(target) }
@@ -299,27 +326,44 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         }
 
         prepareNavigation(to: target)
-        // Let Netflix keep the current page and its loaded scripts. A navigation
-        // (including pushState) or a newer user command cancels the fallback.
+        // A newer command cancels both the navigation and its fallback.
         catalogueSwitch = Task { [weak self, webView, document] in
             defer { if !Task.isCancelled { self?.catalogueSwitch = nil } }
             guard !Task.isCancelled else { return }
-            let followed = try? await webView.callAsyncJavaScript(CatalogueChrome.followLink,
-                arguments: ["source": source.absoluteString, "destination": target.absoluteString],
-                in: nil, contentWorld: .defaultClient) as? Bool
-            if followed == true {
+            let followed: Bool
+            if canReturn, let previous = webView.backForwardList.backItem, previous.url == target {
+                guard webView.url == source else { return }
+                self?.checkingReturnTo = target
+                webView.go(to: previous)
+                followed = true
+            } else if canReturn {
+                followed = false
+            } else {
+                followed = (try? await webView.callAsyncJavaScript(CatalogueChrome.followLink,
+                    arguments: ["source": source.absoluteString, "destination": target.absoluteString],
+                    in: nil, contentWorld: .defaultClient) as? Bool) == true
+            }
+            if followed {
                 do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
             }
-            guard !Task.isCancelled, let self, self.document == document, self.url == source,
-                  webView.url == source, !webView.isLoading, self.failure == nil, self.library == nil,
+            let returned = canReturn && webView.url == target
+            if returned {
+                let showingPlayer = try? await webView.callAsyncJavaScript(CatalogueChrome.playerStillVisible,
+                    arguments: ["source": source.absoluteString, "destination": target.absoluteString],
+                    in: nil, contentWorld: .defaultClient) as? Bool
+                guard showingPlayer == true else { return }
+            }
+            guard !Task.isCancelled, let self, self.document == document, self.url == (returned ? target : source),
+                  webView.url == self.url, !webView.isLoading, self.failure == nil, self.library == nil,
                   self.sheet == nil, !self.accessLocked else { return }
-            self.load(target)
+            if returned { webView.reload() } else { self.load(target) }
         }
     }
 
     var hasReturnSection: Bool { returnSection != nil && isPlayer }
 
     func back() {
+        cancelPlayerOpening()
         catalogueSwitch = nil
         episodeRequest = nil
         episodeSelection = nil
@@ -334,6 +378,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func forward() {
+        cancelPlayerOpening()
         catalogueSwitch = nil
         episodeRequest = nil
         episodeSelection = nil
@@ -341,6 +386,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func reload() {
+        cancelPlayerOpening()
         catalogueSwitch = nil
         episodeRequest = nil
         episodeSelection = nil
@@ -350,10 +396,60 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         else { webView.reload() }
     }
 
+    private func cancelPlayerOpening() {
+        guard openingPlayer != nil else { return }
+        openingPlayer = nil
+        pendingPosition = nil
+        requestedPlay = nil
+    }
+
     func startPlayback(at destination: URL) {
         guard !accessLocked, NetflixURL.isPlayer(destination) else { return }
-        load(destination)
+        let source = url
+        let canReuse = openingPlayer == nil && !switchingSections && !webView.isLoading &&
+            failure == nil && sheet == nil && source == webView.url &&
+            Catalogue(url: source)?.url == source && NetflixURL.sharedLink(destination.absoluteString) == destination
+        prepareNavigation(to: destination)
         requestedPlay = (destination.path, document + 1, .now + .seconds(12))
+        guard canReuse, let source else {
+            webView.load(URLRequest(url: destination))
+            return
+        }
+
+        // Keep ownership independent of requestedPlay. A pause can revoke
+        // autoplay during a resume without discarding the saved position.
+        let id = UUID()
+        openingPlayer = id
+        webView.callAsyncJavaScript(CatalogueChrome.openPlayer,
+            arguments: ["source": source.absoluteString, "destination": destination.absoluteString],
+            in: nil, in: .defaultClient) { [weak self, document] result in
+            guard let self, self.openingPlayer == id else { return }
+            defer { self.openingPlayer = nil }
+            guard self.document == document, !self.accessLocked, self.failure == nil,
+                  !self.webView.isLoading else { return }
+            let route = try? result.get() as? String
+            if self.webView.url == source, route == nil || route == "unavailable" {
+                guard self.library == nil, self.sheet == nil else { self.cancelPlayerOpening(); return }
+                self.webView.load(URLRequest(url: destination))
+                return
+            }
+            guard self.webView.url == destination, route != "departed" else {
+                self.cancelPlayerOpening()
+                return
+            }
+            self.retryURL = destination
+            guard route == "player" || route == "gated" else {
+                // Reload the pushed entry so Back still returns to Browse.
+                self.webView.reload()
+                return
+            }
+            if route == "player" { self.catalogueReturn = (destination, source, false) }
+            self.seekAttempts = 0
+            self.requestedPlay?.document = document
+            if self.pendingPosition?.point.path == destination.path {
+                self.pendingPosition?.document = document
+            }
+        }
     }
 
     func play(_ item: SavedTitle) {
@@ -591,6 +687,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        openingPlayer = nil
+        catalogueReturn = nil
         catalogueSwitch = nil
         if !hasStartedNavigation { hasStartedNavigation = true }
         failure = nil
