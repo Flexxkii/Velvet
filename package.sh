@@ -16,14 +16,28 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-mkdir "$work/stage" "$work/mount" "$work/extract"
-ditto "$app" "$work/stage/Velvet.app"
-ln -s /Applications "$work/stage/Applications"
-hdiutil create -quiet -volname "Velvet $version" -srcfolder "$work/stage" -fs HFS+ -format UDZO "$work/$base.dmg"
+mkdir "$work/mount" "$work/extract"
+if ! command -v rsvg-convert >/dev/null; then
+    echo "Install librsvg to render the disk image background." >&2
+    exit 1
+fi
+rsvg-convert Packaging/Background.svg -o "$work/Background.png"
+rsvg-convert -z 2 Packaging/Background.svg -o "$work/Background@2x.png"
+tiffutil -cathidpicheck "$work/Background.png" "$work/Background@2x.png" -out "$work/Background.tiff"
+python3 -c 'import sys; sys.version_info >= (3, 11) or sys.exit("Packaging requires Python 3.11 or newer.")'
+python3 -m venv "$work/venv"
+python="$work/venv/bin/python3"
+"$python" -m pip install --quiet --disable-pip-version-check --only-binary=:all: \
+    --require-hashes -r Packaging/requirements.txt
+"$python" Packaging/dmg.py build "$work/$base.dmg" "$app" "$work/Background.tiff"
 hdiutil verify -quiet "$work/$base.dmg"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/mount" "$work/$base.dmg"
 mounted=1
 [[ "$(readlink "$work/mount/Applications")" == /Applications ]]
+cmp "$work/Background.tiff" "$work/mount/.background.tiff"
+cmp Packaging/AppIcon.icns "$work/mount/.VolumeIcon.icns"
+[[ "$(GetFileInfo -aC "$work/mount")" == 1 ]]
+"$python" Packaging/dmg.py verify "$work/mount"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$work/$base.zip"
 unzip -tq "$work/$base.zip"
 ditto -x -k "$work/$base.zip" "$work/extract"

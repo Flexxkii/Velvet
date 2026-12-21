@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="720" height="504" viewBox="0 0 720 504">
+  <title>Install Velvet</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0b0c1c"/><stop offset=".31" stop-color="#21102b"/>
+      <stop offset=".58" stop-color="#691137"/><stop offset=".77" stop-color="#ff424a"/>
+      <stop offset="1" stop-color="#fc9670"/>
+    </linearGradient>
+    <radialGradient id="dusk">
+      <stop stop-color="#ffbc76"/><stop offset=".27" stop-color="#ff704f" stop-opacity=".95"/>
+      <stop offset=".54" stop-color="#ff2647" stop-opacity=".56"/><stop offset="1" stop-color="#d41141" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff5da"/><stop offset=".5" stop-color="#ffbd84"/><stop offset="1" stop-color="#ff7f62"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".28" y2="1">
+      <stop stop-color="#fff" stop-opacity=".09"/><stop offset=".62" stop-color="#f8c7d8" stop-opacity=".035"/><stop offset="1" stop-color="#ff8893" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".15" y2="1">
+      <stop stop-color="#ffdee0" stop-opacity=".28"/><stop offset=".53" stop-color="#ffe4d9" stop-opacity=".06"/><stop offset="1" stop-color="#ffa48b" stop-opacity=".36"/>
+    </linearGradient>
+    <radialGradient id="water" cx=".5" cy="0" r=".55" gradientTransform="scale(1 1.65)">
+      <stop stop-color="#ff7655"/><stop offset=".17" stop-color="#e62249"/><stop offset=".6" stop-color="#6c0d34"/><stop offset="1" stop-color="#210d26"/>
+    </radialGradient>
+    <path id="pine" d="M0 0L-3 11 -1 10 -6 19 -3 18 -8 26 -4 25 -10 34 -5 33 -12 42 -6 41 -14 50 -2 48 -2 53 2 53 2 48 14 50 6 41 11 42 5 32 10 34 4 25 8 26 3 18 6 19 1 10 3 11Z"/>
+    <g id="grove">
+      <use xlink:href="#pine" transform="translate(-12 14) scale(.8)"/>
+      <use xlink:href="#pine" transform="translate(-3 27) scale(.59)"/>
+      <use xlink:href="#pine" transform="translate(7 5) scale(1.05)"/>
+      <use xlink:href="#pine" transform="translate(16 21) scale(.7)"/>
+      <use xlink:href="#pine" transform="translate(27 11) scale(.87)"/>
+      <use xlink:href="#pine" transform="translate(36 32) scale(.55)"/>
+    </g>
+    <path id="spark" d="M0 -4Q.4 -.3 3 0Q.4 .3 0 4Q-.4 .3 -3 0Q-.4 -.3 0 -4Z"/>
+    <path id="chevron" d="M-7 -16L9 0 -7 16"/>
+    <rect id="tray" x="-94" y="126" width="188" height="195" rx="43"/>
+    <g id="slot">
+      <use xlink:href="#tray" fill="#190c24" opacity=".62"/>
+      <use xlink:href="#tray" fill="url(#glass)" stroke="url(#rim)"/>
+    </g>
+    <filter id="glow" x="-.6" y="-.9" width="2.2" height="2.8"><feGaussianBlur stdDeviation="9"/></filter>
+  </defs>
+
+  <rect width="720" height="460" fill="url(#sky)"/>
+  <ellipse cx="360" cy="366" rx="400" ry="265" fill="url(#dusk)"/>
+  <g fill="#ffe1d3">
+    <g opacity=".7">
+      <use xlink:href="#spark" x="83" y="73"/><use xlink:href="#spark" x="636" y="87"/>
+      <use xlink:href="#spark" x="211" y="45"/><use xlink:href="#spark" x="487" y="34"/>
+      <use xlink:href="#spark" x="303" y="152"/><use xlink:href="#spark" x="419" y="178"/>
+      <use xlink:href="#spark" x="692" y="187"/><use xlink:href="#spark" x="32" y="211"/>
+    </g>
+    <path stroke="#ffe0cc" stroke-linecap="round" stroke-width="1.5" opacity=".7" d="M30 43h.1M44 145h.1M112 24h.1M114 87h.1M168 66h.1M132 118h.1M236 105h.1M252 25h.1M290 117h.1M396 129h.1M361 151h.1M452 98h.1M516 70h.1M549 104h.1M596 52h.1M657 31h.1M679 116h.1M653 227h.1M328 263h.1M398 239h.1M52 255h.1M39 85h.1"/>
+    <path stroke="#ffeee9" stroke-linecap="round" opacity=".5" d="M17 183h.1M91 52h.1M122 98h.1M181 32h.1M215 75h.1M279 80h.1M330 29h.1M449 50h.1M589 22h.1M569 78h.1M673 60h.1M611 109h.1M668 172h.1M405 151h.1M313 183h.1M292 216h.1M46 162h.1M63 109h.1"/>
+  </g>
+
+  <!-- Separate the real Finder icons and their labels from the landscape. -->
+  <use xlink:href="#slot" x="174"/>
+  <use xlink:href="#slot" x="546"/>
+  <g text-anchor="middle" font-family="Helvetica Neue,Helvetica,Arial,sans-serif">
+    <text x="360" y="69" fill="#fffafa" font-size="38" font-weight="700" letter-spacing="-1.3">Install Velvet</text>
+    <text x="360" y="99" fill="#efdfe8" font-size="17">Drag Velvet to Applications</text>
+  </g>
+  <g transform="translate(360 210)" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#ff6154" stroke-width="13" filter="url(#glow)">
+      <use xlink:href="#chevron" opacity=".56" x="-24"/><use xlink:href="#chevron"/><use xlink:href="#chevron" x="24"/>
+    </g>
+    <use xlink:href="#chevron" x="-24" stroke="#ff9583" opacity=".4"/>
+    <use xlink:href="#chevron" stroke="#ffb797" opacity=".8"/>
+    <use xlink:href="#chevron" x="24" stroke="#fff4dd"/>
+  </g>
+
+  <circle cx="360" cy="345" r="63" fill="url(#sun)"/>
+  <path fill="#fe896a" opacity=".6" d="M243 337l78 -3 56 3zM370 319l90 -5 71 4zM351 328l64 -2 44 2z"/>
+  <path fill="#601232" d="M391 271q7 -1 11 4q4 -6 13 -6q-9 3 -13 10q-3 -6 -11 -8ZM419 288q5 -1 8 3q4 -5 10 -4q-6 2 -10 7q-2 -4 -8 -6ZM378 262q4 -1 7 3q3 -4 8 -4q-6 2 -8 7q-3 -5 -7 -6Z"/>
+  <path fill="#c32942" d="M0 282L116 332 163 329 209 350 245 338 268 348 305 331 335 347 343 346 370 356 408 334 429 342 462 326 500 346 558 327 592 339 720 288V388H0Z"/>
+  <path fill="#96173c" d="M0 264L93 321 150 327 210 353 234 347 258 350 286 363 317 356 358 369 390 362 427 346 469 351 492 337 517 341 546 327 605 324 720 277V380H0Z"/>
+  <path fill="#55102e" d="M0 251L60 291 92 324 142 336 170 336 227 357 273 362 315 377 332 378H0ZM388 378L426 364 455 362 510 350 543 337 576 340 619 322 685 282 720 239V378Z"/>
+  <path fill="url(#water)" d="M0 377H720V504H0Z"/>
+  <path fill="#ffc28e" opacity=".77" d="M286 377h147l-49 2h-52l62 2 -53 2 38 1 -11 2 36 2 -67 1 49 1 -38 2 24 1 -49 2 57 1 -36 2 50 2 -74 1 35 1 -14 2 27 1 -46 2 73 1 -38 2 24 1 -56 1 25 2 -47 1 71 2 -39 2 32 1 -58 2 32 1 -14 2 41 1 -76 3 36 -4 -55 -2 60 -2 -32 -2 7 -2 -34 -2 52 -2 -22 -2 17 -1 -43 -3 61 -2 -19 -1 6 -2 -39 -1 29 -3 -48 -1 68 -2 -37 -1 20 -2 -33 -2 30 -2 -41 -2 69 -2 -58 -1 44 -2Z"/>
+  <path stroke="#ff778b" opacity=".45" d="M211 392h96m-66 13h68m79 9h52m-30 -22h121m-34 7h-48m-163 37h89m-58 -9h24m-71 -13h22m118 19h41"/>
+  <g fill="#2a0d26">
+    <path d="M0 292L111 330 155 350 198 359 244 378 305 385 179 390H0ZM420 386L470 379 528 358 574 354 642 310 720 305V398Z"/>
+    <use xlink:href="#grove" transform="translate(183 339) scale(.51)"/><use xlink:href="#grove" transform="translate(210 354) scale(.4)"/>
+    <use xlink:href="#grove" transform="translate(549 325) scale(.65)"/><use xlink:href="#grove" transform="translate(517 350) scale(.38)"/>
+  </g>
+  <g fill="#160d21">
+    <path d="M0 320L90 351 136 372 168 377 219 405 300 422 165 433H0ZM424 416L499 397 568 387 644 340 720 324V444Z"/>
+    <use xlink:href="#grove" transform="translate(72 283) scale(1.58)"/><use xlink:href="#grove" transform="translate(135 331) scale(.95)"/>
+    <use xlink:href="#grove" transform="translate(185 352) scale(.98)"/><use xlink:href="#grove" transform="translate(230 383) scale(.44)"/>
+    <use xlink:href="#grove" transform="translate(625 270) scale(1.88)"/><use xlink:href="#grove" transform="translate(569 323) scale(1.32)"/>
+    <use xlink:href="#grove" transform="translate(517 359) scale(.87)"/><use xlink:href="#grove" transform="translate(490 376) scale(.54)"/>
+  </g>
+  <g fill="#0b0b17">
+    <path d="M0 347L93 385 149 401 198 424 275 441 351 468 448 431 506 423 601 386 720 357V504H0Z"/>
+    <use xlink:href="#grove" transform="translate(28 246) scale(2.98)"/><use xlink:href="#pine" transform="translate(12 140) scale(4.5)"/>
+    <use xlink:href="#grove" transform="translate(154 359) scale(1.2)"/><use xlink:href="#grove" transform="translate(220 397) scale(.8)"/>
+    <use xlink:href="#grove" transform="translate(517 384) scale(.81)"/><use xlink:href="#grove" transform="translate(567 326) scale(1.56)"/>
+    <use xlink:href="#grove" transform="translate(649 251) scale(2.94)"/><use xlink:href="#pine" transform="translate(702 155) scale(4.4)"/>
+  </g>
+  <!-- Finder draws black filenames on a custom picture, even in dark mode. -->
+  <g fill="#fff1ed" fill-opacity=".92">
+    <rect x="114" y="282" width="120" height="29" rx="14.5"/>
+    <rect x="486" y="282" width="120" height="29" rx="14.5"/>
+  </g>
+</svg>

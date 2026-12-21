@@ -2,7 +2,7 @@
 
 ## Velvet 1.0.0
 
-These checksums identify the local test builds. Rebuilding the app creates new archives with different checksums.
+For the downloadable, unnotarized Apple silicon DMG, use the checksum on the [GitHub release](https://github.com/Flexxkii/Velvet/releases/tag/v1.0.0). The checksums below identify the earlier local test archives, which predate the new installer layout.
 
 The renamed app uses the same macOS bundle identifier and sandbox. After relaunch, Home showed the same signed-in profile and exact resume position. The sidebar, app menu and About panel all showed Velvet. All 242 release tests passed across 34 suites. Both packaged copies passed signature checks and matched the app in `build/Velvet.app`.
 

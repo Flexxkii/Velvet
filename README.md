@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#build-and-run"><strong>Build</strong></a> &nbsp;·&nbsp;
+  <a href="#installation"><strong>Install</strong></a> &nbsp;·&nbsp;
   <a href="docs/guide.md">Guide</a> &nbsp;·&nbsp;
   <a href="PLAYBACK.md">Playback</a> &nbsp;·&nbsp;
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -17,18 +17,32 @@
 
 **Velvet** is an independent Mac app for watching Netflix. Browse your library while an episode plays in the corner, bookmark a favourite scene, or replay a line you missed with subtitles just for those few seconds.
 
-SwiftUI and AppKit power the Mac interface. Netflix handles sign-in, profiles, the catalogue and protected playback in a single WebKit view.
-
 <p align="center">
-  <img src="docs/images/welcome.png" width="43%" alt="Velvet’s welcome panel with Home, local search and browsing during playback">
-  &nbsp;<img src="docs/images/playback.png" width="53%" alt="Playback Information showing the measured 3840 × 2160 Dolby Vision stream at 17.68 Mbps">
+  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.0.0/Velvet-1.0.0-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.0.0 for Apple silicon (unnotarized DMG)"></a><br>
+  <strong>Unnotarized DMG</strong> · Apple silicon · macOS 14+<br>
+  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.0.0">Version 1.0.0 and checksum</a> · <a href="#build-and-run">Build from source</a>
 </p>
 
-<p align="center"><sub>Native SwiftUI previews. Playback Information uses readings from the <a href="PLAYBACK.md#packaged-release">Cinema Mode test</a>.</sub></p>
+![Velvet Home showing the New & Popular catalogue, native sidebar and search controls](docs/images/home.png)
+
+## Installation
+
+The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.0.0/Velvet-1.0.0-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** Gatekeeper rejected this build in testing, so macOS may block it on first launch. Review [Apple’s guidance](https://support.apple.com/en-us/102445) or [build it locally](#build-and-run).
+
+1. Open the DMG and drag **Velvet** onto **Applications**.
+2. Eject the disk image and open Velvet from Applications.
+3. Sign in on the Netflix page inside Velvet and choose a profile. Watching requires an active membership.
+
+<details>
+<summary>Preview the installer</summary>
+
+<p align="center"><img src="docs/images/installer.png" width="600" alt="Velvet disk image with a sunset over a lake and arrows from the app to the Applications folder"></p>
+
+</details>
 
 ## Build and run
 
-Velvet runs on **macOS 14 or later**. To build it, use **Xcode 27 with Swift 6.4**. There are no third-party package dependencies. Watching requires an active Netflix membership.
+Use **Xcode 27 with Swift 6.4**. The app has no third-party package dependencies. SwiftUI and AppKit power the Mac interface. Netflix handles sign-in, profiles, the catalogue and protected playback in a single WebKit view.
 
 ```sh
 git clone https://github.com/Flexxkii/Velvet.git
@@ -37,11 +51,11 @@ cd Velvet
 open build/Velvet.app
 ```
 
-Sign in on the Netflix page inside Velvet and choose a profile. Start an episode, then press <kbd>⌘0</kbd> to browse Home with the video still playing. Click the video to return.
-
-Velvet ships as source. The build script creates a sandboxed app with an ad hoc signature for local use. It isn’t notarized. See [Contributing](CONTRIBUTING.md) to run tests or make a DMG and ZIP.
+The build script creates a sandboxed app with an ad hoc signature for local use. See [Contributing](CONTRIBUTING.md) to run tests or make a DMG and ZIP.
 
 ## While you watch
+
+Start an episode, then press <kbd>⌘0</kbd> to browse Home with the video still playing. Click the video to return.
 
 | Shortcut | What you can do |
 | :---: | --- |
@@ -57,6 +71,18 @@ Press <kbd>⌘/</kbd> to show keyboard shortcuts. The [user guide](docs/guide.md
 ### Can it play in 4K?
 
 In the [1.0 playback test](PLAYBACK.md#packaged-release), Netflix delivered **3840 × 2160 Dolby Vision** in the main window, on Home, in Mini Player and in Cinema Mode on the test Mac. Quality varies with your plan, title, connection and display. [Check your own stream](docs/guide.md#checking-stream-quality) to see what Netflix is delivering.
+
+<details>
+<summary>See the welcome panel and playback measurements</summary>
+
+<p align="center">
+  <img src="docs/images/welcome.png" width="43%" alt="Velvet’s welcome panel with Home, local search and browsing during playback">
+  &nbsp;<img src="docs/images/playback.png" width="53%" alt="Playback Information showing the measured 3840 × 2160 Dolby Vision stream at 17.68 Mbps">
+</p>
+
+<p align="center"><sub>Native SwiftUI previews. Playback Information uses readings from the <a href="PLAYBACK.md#packaged-release">Cinema Mode test</a>.</sub></p>
+
+</details>
 
 ### What stays on my Mac?
 
