@@ -1,6 +1,40 @@
 import AppKit
 import Combine
 
+/// A pause, a buffering cycle or a manual exit must never trigger re-entry.
+enum PlaybackFullScreen {
+    case ready, manual, entering, automatic, leaveAfterEntry
+
+    mutating func start(eligible: Bool) -> Bool {
+        guard self == .ready else { return false }
+        self = eligible ? .entering : .manual
+        return eligible
+    }
+
+    mutating func entered() -> Bool {
+        if self == .leaveAfterEntry {
+            self = .ready
+            return true
+        }
+        if self == .entering { self = .automatic }
+        return false
+    }
+
+    mutating func relinquish() {
+        self = self == .leaveAfterEntry ? .ready : .manual
+    }
+
+    mutating func leave() -> Bool {
+        if self == .entering || self == .leaveAfterEntry {
+            self = .leaveAfterEntry
+            return false
+        }
+        let restore = self == .automatic
+        self = .ready
+        return restore
+    }
+}
+
 /// Only active while a video is playing in a detail-only window. Let SwiftUI
 /// manage the toolbar and use AppKit for the three standard window buttons.
 @MainActor
@@ -14,9 +48,60 @@ final class ImmersivePlayback: ObservableObject {
     private var hiddenButtons: [NSWindow.ButtonType] = []
     private var titleVisibility = NSWindow.TitleVisibility.visible
     private var idleInterval: Duration
+    private var cursorHidden = false
+    private var focusObserver: AnyCancellable?
+    private var fullScreen = PlaybackFullScreen.ready
+    private weak var fullScreenWindow: NSWindow?
+    private var fullScreenObserver: AnyCancellable?
+    private var entryTimeout: Task<Void, Never>?
 
     init(idleInterval: Duration = .seconds(2.5)) {
         self.idleInterval = idleInterval
+    }
+
+    func playbackStarted(window: NSWindow?, autoFullScreen: Bool) {
+        let eligible = autoFullScreen && window?.isKeyWindow == true &&
+            window?.styleMask.contains(.fullScreen) == false && window?.attachedSheet == nil
+        guard fullScreen.start(eligible: eligible), let window else { return }
+        fullScreenWindow = window
+        fullScreenObserver = NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification, object: window))
+            .sink { [weak self] notification in
+                guard let self else { return }
+                self.entryTimeout?.cancel()
+                self.entryTimeout = nil
+                if notification.name == NSWindow.willExitFullScreenNotification {
+                    self.relinquishFullScreen()
+                } else if self.fullScreen.entered() {
+                    self.restoreFullScreen()
+                }
+            }
+        // AppKit may decline a toggle without posting a completion. Don't
+        // claim ownership of a future manual entry if that happens.
+        entryTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.relinquishFullScreen()
+        }
+        window.toggleFullScreen(nil)
+    }
+
+    private func relinquishFullScreen() {
+        fullScreen.relinquish()
+        fullScreenObserver = nil
+        fullScreenWindow = nil
+    }
+
+    func leavePlayer() {
+        if fullScreen.leave() { restoreFullScreen() }
+    }
+
+    private func restoreFullScreen() {
+        fullScreenObserver = nil
+        defer { fullScreenWindow = nil }
+        guard let fullScreenWindow, fullScreenWindow.styleMask.contains(.fullScreen),
+              fullScreenWindow.isVisible else { return }
+        fullScreenWindow.toggleFullScreen(nil)
     }
 
     func setActive(_ active: Bool, window: NSWindow?, seconds: Double? = nil) {
@@ -24,18 +109,22 @@ final class ImmersivePlayback: ObservableObject {
         guard active, let window else { return }
         if let seconds { idleInterval = .seconds(min(10, max(1, seconds))) }
         self.window = window
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown]) { [weak self] event in
+        focusObserver = NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)
+            .sink { [weak self] _ in self?.showCursor() }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel]
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
             let top = window.frame.height - event.locationInWindow.y
-            if top <= (self.hidden ? 18 : 64) { self.reveal() }
+            self.activity(revealToolbar: top <= (self.hidden ? 18 : 64))
             return event
         }
-        reveal()
+        activity(revealToolbar: true)
     }
 
-    private func reveal() {
+    private func activity(revealToolbar: Bool) {
         lastActivity = .now
-        if hidden { restore() }
+        showCursor()
+        if hidden && revealToolbar { restore() }
         guard delay == nil else { return }
         delay = Task { [weak self, idleInterval] in
             while let last = self?.lastActivity {
@@ -48,10 +137,26 @@ final class ImmersivePlayback: ObservableObject {
                     continue
                 }
                 self.delay = nil
-                self.hide()
+                if !self.hidden { self.hide() }
+                self.hideCursorIfInsidePlayer()
                 return
             }
         }
+    }
+
+    private func hideCursorIfInsidePlayer() {
+        guard let window, window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil,
+              NSEvent.pressedMouseButtons == 0,
+              NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+        else { return }
+        NSCursor.setHiddenUntilMouseMoves(true)
+        cursorHidden = true
+    }
+
+    private func showCursor() {
+        guard cursorHidden else { return }
+        NSCursor.setHiddenUntilMouseMoves(false)
+        cursorHidden = false
     }
 
     private var overToolbar: Bool {
@@ -86,6 +191,8 @@ final class ImmersivePlayback: ObservableObject {
     func stop() {
         delay?.cancel()
         delay = nil
+        focusObserver = nil
+        showCursor()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
         restore()

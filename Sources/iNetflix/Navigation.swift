@@ -10,7 +10,7 @@ extension Catalogue {
         case .popular: "New & Popular"
         case .games: "Games"
         case .languages: "Languages"
-        case .library: "My Netflix"
+        case .library: "My List"
         }
     }
 
@@ -50,6 +50,9 @@ struct Sidebar: View {
                     .accessibilityHidden(true)
                 Text("iNetflix").font(.system(.title2, design: .rounded, weight: .bold))
                 Spacer()
+                Button("Quick Actions", systemImage: "command") { browser.sheet = .palette }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help("Quick Actions (⌘K)")
             }
             .padding(.horizontal, 14).padding(.top, 8)
 
@@ -63,9 +66,22 @@ struct Sidebar: View {
                         row(item)
                     }
                 }
-                Section("Library") { row(.library) }
+                Section("Library") {
+                    ForEach(LibrarySection.allCases, id: \.self) { section in
+                        Button {
+                            searching = false
+                            browser.sheet = section.sheet
+                        } label: {
+                            itemLabel(section.rawValue, symbol: section.icon, shortcut: nil)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .selectionDisabled()
+                        if section == .watching { row(.library) }
+                    }
+                }
                 if let title = history.recent {
-                    Section("Continue Watching") {
+                    Section("Up Next") {
                         ContinueWatchingRow(item: title) { browser.resume(title) }
                     }
                 }
@@ -170,6 +186,13 @@ struct NavigationCommands: Commands {
     @ObservedObject var controls: WindowControls
 
     @ObservedObject var timer: SleepTimer
+    let history: WatchHistory
+    let session: PlaybackSession
+
+    private var canPresent: Bool {
+        browser.fullscreenState == .notInFullscreen && browser.sheet == nil && !controls.miniPlayer
+    }
+    private var playerReady: Bool { canPresent && browser.canShowInfo && !browser.loading }
 
     var body: some Commands {
         SidebarCommands()
@@ -182,6 +205,12 @@ struct NavigationCommands: Commands {
                 .disabled(browser.fullscreenState != .notInFullscreen)
         }
         CommandMenu("Go") {
+            Button("Quick Actions…") { browser.sheet = .palette }
+                .keyboardShortcut("k").disabled(!canPresent)
+            ForEach(LibrarySection.allCases, id: \.self) { section in
+                Button(section.rawValue) { browser.sheet = section.sheet }.disabled(!canPresent)
+            }
+            Divider()
             Button("Back", action: browser.back).keyboardShortcut("[")
                 .disabled(!browser.canGoBack)
             Button("Forward", action: browser.forward).keyboardShortcut("]")
@@ -204,6 +233,16 @@ struct NavigationCommands: Commands {
             }
             .disabled(!browser.isPlayer || browser.failure != nil)
             SleepTimerMenu(timer: timer)
+            Divider()
+            Group {
+                Button("Episodes…") { browser.sheet = .episodes }.keyboardShortcut("e")
+                Button("Add Bookmark…") { browser.sheet = .bookmark }.keyboardShortcut("b")
+                Button("Audio & Subtitles") { session.languages.showMenu(browser: browser) }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("Toggle Subtitles") {
+                    session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey)
+                }.keyboardShortcut("s", modifiers: [.command, .shift])
+            }.disabled(!playerReady)
             Divider()
             Button(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player",
                    action: controls.toggleMiniPlayer)

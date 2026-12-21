@@ -2,13 +2,14 @@ import Playback
 import SwiftUI
 
 enum AppSheet: String, Identifiable {
-    case link, shortcuts
+    case link, shortcuts, palette, episodes, library, recent, bookmarks, bookmark
     var id: String { rawValue }
 }
 
 @MainActor
 final class AppActions: NSObject, NSApplicationDelegate {
     let history = WatchHistory()
+    let session = PlaybackSession()
     weak var browser: Browser?
     weak var controls: WindowControls?
 
@@ -102,10 +103,11 @@ struct ShortcutSheet: View {
         ("Play or pause", "Space"), ("Seek 10 seconds", "←  →"),
         ("Volume", "↓  ↑"), ("Mute", "M"), ("Full screen", "F"),
         ("Mini Player", "⇧⌘M"), ("Playback information", "⌘I"),
-        ("Immersive playback", "⇧⌘I")
+        ("Immersive playback", "⇧⌘I"), ("Episodes", "⌘E"), ("Add bookmark", "⌘B"),
+        ("Audio & subtitles", "⇧⌘A"), ("Toggle subtitles", "⇧⌘S")
     ]
     private let window = [
-        ("Search", "⌘F"), ("Open Netflix link", "⌘L"), ("Go to section", "⌘1–7"),
+        ("Quick Actions", "⌘K"), ("Search", "⌘F"), ("Open Netflix link", "⌘L"), ("Go to section", "⌘1–7"),
         ("Back or forward", "⌘[  ⌘]"), ("Reload", "⌘R"), ("Keep on top", "⇧⌘T"),
         ("Minimize", "⌘M"), ("Settings", "⌘,")
     ]

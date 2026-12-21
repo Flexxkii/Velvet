@@ -29,8 +29,11 @@ struct QualityButton: View {
 }
 
 private struct PlaybackInfo: View {
+    private enum Section { case live, session, trends }
+
     let reading: Reading
     let history: QualityHistory
+    @State private var section = Section.live
     @State private var copyResult: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -60,64 +63,82 @@ private struct PlaybackInfo: View {
                     Task { await QualityExport.save(text) }
                 }
                 .disabled(!canCopy && history.timeToFirstPlayback == nil && !history.hasMeasurements)
-                .help("Save measurements, playback estimates and recent samples without titles or identifiers")
+                .help("Save the session report without titles, viewing positions or identifiers")
             }
             .controlSize(.small)
+            resolution
+            Picker("Playback details", selection: $section) {
+                Text("Live").tag(Section.live)
+                Text("Session").tag(Section.session)
+                Text("Trends").tag(Section.trends)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
             ViewThatFits(in: .vertical) {
                 details(rows).fixedSize(horizontal: false, vertical: true)
                 ScrollView { details(rows).padding(.trailing, 10) }
             }
-            .frame(maxHeight: 400)
+            .frame(maxHeight: 344)
         }
         .padding(16)
         .frame(width: 384)
         .monospacedDigit()
     }
 
+    private var resolution: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let resolution = reading.resolution, let quality = reading.quality {
+                Text(resolution).font(.system(.title, design: .rounded, weight: .semibold))
+                Text(quality)
+                    .font(.caption.bold())
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+            } else {
+                Text("Waiting for video…").foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let state = reading.state { Text(state).foregroundStyle(.secondary) }
+        }
+    }
+
     private func details(_ rows: [(name: String, value: String)]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let resolution = reading.resolution, let quality = reading.quality {
-                    Text(resolution).font(.system(.title, design: .rounded, weight: .semibold))
-                    Text(quality)
-                        .font(.caption.bold())
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-                } else {
-                    Text("Waiting for video…").foregroundStyle(.secondary)
+            switch section {
+            case .live:
+                if !rows.isEmpty { measurements(rows) }
+                if reading.stats?.videoKbps == nil || reading.stats?.codec == nil {
+                    Text("For codec, bitrate and HDR details, close this panel, focus the player and press **⌃⌥⇧D**. Reopen with **⌘I**.")
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                if let state = reading.state { Text(state).foregroundStyle(.secondary) }
-            }
-            if !rows.isEmpty {
-                Divider()
-                measurements(rows)
-            } else if reading.resolution != nil {
-                Text("For codec, bitrate and HDR details, close this panel, focus the player and press **⌃⌥⇧D**. Reopen with **⌘I**.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if history.timeToFirstPlayback != nil {
-                Divider()
-                measurements(history.timingMeasurements)
-                    .help("Estimated from playback samples. Pauses and detected seeks are excluded.")
-            }
-            let widths = history.samples.map(\.width)
-            let bitrates = history.samples.map(\.videoKbps)
-            if widths.compactMap({ $0 }).count >= 2 || bitrates.compactMap({ $0 }).count >= 2 {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Recent quality").font(.callout.weight(.medium))
-                        Spacer()
-                        Text("Last \(history.samples.count) samples").font(.caption).foregroundStyle(.secondary)
+            case .session:
+                Text("Playback health").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(history.healthSummary)
+                if history.timeToFirstPlayback != nil {
+                    Divider()
+                    measurements(history.timingMeasurements)
+                    if history.resolutionChanges > 0 {
+                        let prefix = history.resolutions.count > 3 ? "… → " : ""
+                        Text(prefix + history.resolutions.suffix(3).joined(separator: " → "))
+                            .font(.callout).help("Most recent played resolutions, oldest first")
                     }
-                    HStack(alignment: .top, spacing: 16) {
-                        Trend(name: "Width", unit: "px", values: widths)
-                        Trend(name: "Video", unit: "kbps", values: bitrates)
-                    }
+                    Text("Time to 4K starts at first playback, excluding pauses and seeks. Bitrates use available playing samples.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            case .trends:
+                if history.samples.count < 2 || !history.hasMeasurements {
+                    Text("Waiting for more samples…").foregroundStyle(.secondary)
+                } else {
+                    let samples = history.samples
+                    Trend(name: "Video width", unit: "px", values: samples.map(\.width))
+                    Trend(name: "Video bitrate", unit: "kbps", values: samples.map(\.videoKbps))
+                    Trend(name: "Rebuffering", unit: nil, values: samples.map { $0.rebuffering.map { $0 ? 1 : 0 } })
+                    Trend(name: "Dropped frames", unit: "per interval", values: samples.map(\.droppedFrames))
+                    Text("Last \(samples.count) samples, newest on the right. Gaps indicate missing data. Frame drops compare consecutive playing samples.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func measurements(_ rows: [(name: String, value: String)]) -> some View {
@@ -140,9 +161,9 @@ private enum QualityExport {
     static func save(_ text: String) async {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "Playback Quality.txt"
+        panel.nameFieldStringValue = "Playback Session.txt"
         panel.canCreateDirectories = true
-        panel.message = "Includes playback measurements and recent samples. Titles, viewing positions and identifiers are omitted."
+        panel.message = "Includes session health, stream measurements and recent samples. Titles, viewing positions and identifiers are omitted."
         let response: NSApplication.ModalResponse
         if let window = NSApp.mainWindow {
             response = await panel.beginSheetModal(for: window)
@@ -164,19 +185,28 @@ private enum QualityExport {
 
 private struct Trend: View {
     let name: String
-    let unit: String
+    let unit: String?
     let values: [Int?]
 
     var body: some View {
         let known = values.compactMap { $0 }
-        if known.count >= 2, let low = known.min(), let high = known.max() {
-            let range = low == high ? "\(high.formatted())" : "\(low.formatted())–\(high.formatted())"
-            VStack(alignment: .leading, spacing: 5) {
+        let summary = summary(for: known)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(name).fontWeight(.medium)
+                Spacer()
+                Text(summary).foregroundStyle(.secondary)
+            }
+            if let high = known.max() {
                 Chart {
                     ForEach(values.indices, id: \.self) { i in
                         if let value = values[i] {
-                            BarMark(x: .value("Sample", Double(i)), y: .value(name, value), width: .ratio(0.8))
-                                .foregroundStyle(.blue)
+                            if value == 0 {
+                                PointMark(x: .value("Sample", Double(i)), y: .value(name, 0))
+                                    .symbolSize(6)
+                            } else {
+                                BarMark(x: .value("Sample", Double(i)), y: .value(name, value), width: .ratio(0.8))
+                            }
                         }
                     }
                 }
@@ -185,12 +215,17 @@ private struct Trend: View {
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
                 .frame(height: 32)
-                Text("\(name) · \(range) \(unit)").font(.caption).foregroundStyle(.secondary)
             }
-            .help("Last \(values.count) samples, newest on the right. Gaps indicate missing data.")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(name)
-            .accessibilityValue("\(range) \(unit) across \(known.count) of the last \(values.count) samples")
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue("\(summary). Measured in \(known.count) of the last \(values.count) samples.")
+    }
+
+    private func summary(for known: [Int]) -> String {
+        guard let low = known.min(), let high = known.max() else { return "Unavailable" }
+        guard let unit else { return "\(known.filter { $0 == 1 }.count) of \(known.count) samples" }
+        let range = low == high ? low.formatted() : "\(low.formatted())–\(high.formatted())"
+        return "\(range) \(unit)"
     }
 }

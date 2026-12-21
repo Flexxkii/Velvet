@@ -1,7 +1,7 @@
 package enum PlayerReadout {
     // Shared by measurements and explicit transport commands. Never target a
     // catalogue preview, an offscreen preload or controls on a different site.
-    private static let player = #"""
+    package static let player = #"""
         if (location.origin !== 'https://www.netflix.com' || !/^\/watch\/\d+$/.test(location.pathname)) return {};
         function visible(element) {
             const rect = element.getBoundingClientRect();
@@ -133,6 +133,7 @@ package enum PlayerReadout {
         #"""
         (() => {
             \#(player)
+            \#(PlayerCue.detect)
             const result = {};
             if (video) {
                 result.state = video.ended ? 'Ended' : video.paused ? 'Paused' :
@@ -143,6 +144,20 @@ package enum PlayerReadout {
                     result.position = String(video.currentTime);
                     if (Number.isFinite(video.duration)) result.duration = String(video.duration);
                     result.rate = String(video.playbackRate);
+                    result.volume = String(video.muted ? 0 : Math.round(video.volume * 100));
+                    result.width = String(video.videoWidth);
+                    result.height = String(video.videoHeight);
+                    const quality = video.getVideoPlaybackQuality?.();
+                    if (Number.isSafeInteger(quality?.totalVideoFrames) && quality.totalVideoFrames >= 0 &&
+                        Number.isSafeInteger(quality?.droppedVideoFrames) && quality.droppedVideoFrames >= 0) {
+                        result.totalFrames = String(quality.totalVideoFrames);
+                        result.droppedFrames = String(quality.droppedVideoFrames);
+                    }
+                    const cue = playerCue();
+                    if (cue) result.cue = cue.kind;
+                    const image = navigator.mediaSession?.metadata?.artwork?.at(-1)?.src || video.poster;
+                    if (image && image.length <= 1200 && !/[?#@]/.test(image) &&
+                        /^https:\/\/[\w.-]+\.nflx(?:img\.(?:net|com)|so\.net|ext\.com)\//i.test(image)) result.artwork = image;
                 }
                 if (video?.seeking) result.seeking = '1';
                 if (video?.error || pending?.error) result.mediaError = '1';

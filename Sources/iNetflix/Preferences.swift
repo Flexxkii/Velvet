@@ -15,7 +15,7 @@ enum Appearance: String, CaseIterable {
 }
 
 struct Preferences: View {
-    let history: WatchHistory
+    @ObservedObject var history: WatchHistory
     let browser: Browser
     @AppStorage("appearance") private var appearance = Appearance.dark
     @AppStorage("resumeAtLaunch") private var resumeAtLaunch = false
@@ -35,18 +35,25 @@ struct Preferences: View {
     @AppStorage("miniPlayerSize") private var miniSize = MiniPlayerSize.medium
     @AppStorage("miniPlayerCorner") private var miniCorner = MiniPlayerCorner.bottomRight
     @AppStorage("miniPlayerSnap") private var miniSnap = true
+    @AppStorage("autoFullScreen") private var autoFullScreen = false
+    @AppStorage("showFinishTime") private var showFinishTime = false
+    @AppStorage("showPlaybackHUD") private var showPlaybackHUD = true
+    @AppStorage("skipIntros") private var skipIntros = false
+    @AppStorage("skipRecaps") private var skipRecaps = false
+    @AppStorage("advanceEpisodes") private var advanceEpisodes = false
     @State private var confirmClear = false
 
     var body: some View {
         TabView {
             general.tabItem { Label("General", systemImage: "gearshape") }
             playback.tabItem { Label("Playback", systemImage: "play.circle") }
+            watching.tabItem { Label("Watching", systemImage: "captions.bubble") }
             mini.tabItem { Label("Mini Player", systemImage: "pip") }
             interface.tabItem { Label("Interface", systemImage: "sidebar.left") }
             advanced.tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 456)
+        .frame(width: 570, height: 482)
     }
 
     private var general: some View {
@@ -96,6 +103,19 @@ struct Preferences: View {
         }
     }
 
+    private var watching: some View {
+        Form {
+            LanguagePreferences(profileKey: history.profileKey)
+            Section {
+                Toggle("Skip intros", isOn: $skipIntros)
+                Toggle("Skip recaps", isOn: $skipRecaps)
+                Toggle("Start the next episode", isOn: $advanceEpisodes)
+            } header: { Text("Automatic playback") } footer: {
+                Text("When Netflix offers a matching button, you have three seconds to cancel. Netflix’s own autoplay setting still applies.")
+            }
+        }
+    }
+
     private var mini: some View {
         Form {
             Section {
@@ -125,6 +145,9 @@ struct Preferences: View {
                 Toggle("Show video quality in the toolbar", isOn: $showQuality)
             }
             Section {
+                Toggle("Enter full screen when playback starts", isOn: $autoFullScreen)
+                Toggle("Show estimated finish time", isOn: $showFinishTime)
+                Toggle("Show volume and seek feedback", isOn: $showPlaybackHUD)
                 Toggle("Immersive playback", isOn: $immersivePlayback)
                 Picker("Hide controls after", selection: $immersiveDelay) {
                     ForEach([1.0, 2.5, 4.0, 6.0, 10.0], id: \.self) { seconds in
@@ -142,18 +165,18 @@ struct Preferences: View {
     private var advanced: some View {
         Form {
             Section {
-                Toggle("Remember the last title per profile", isOn: $rememberTitles)
+                Toggle("Remember local watch history", isOn: $rememberTitles)
                     .onChange(of: rememberTitles) {
                         if !rememberTitles { resumeAtLaunch = false; history.clear() }
                     }
                 Button("Clear Local History…") { confirmClear = true }
-                    .confirmationDialog("Clear Continue Watching for all profiles on this Mac?", isPresented: $confirmClear) {
+                    .confirmationDialog("Clear watch history for all profiles on this Mac?", isPresented: $confirmClear) {
                         Button("Clear Local History", role: .destructive) {
                             history.clear(whileWatching: browser.isPlayer ? browser.url?.path : nil)
                         }
                     } message: { Text("Your Netflix account history will stay unchanged.") }
             } header: { Text("Continue Watching") } footer: {
-                Text("This Mac stores one title and its progress for each recognized profile. Turning this off clears all local entries.")
+                Text("Keep up to 20 titles per recognized profile on this Mac. Turning this off clears automatic history. Saved bookmarks stay in your library. Signing out clears history, bookmarks and language choices for all profiles.")
             }
             Section("Diagnostics") {
                 LabeledContent("Playback Information", value: "⌘I")
