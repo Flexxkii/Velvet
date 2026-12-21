@@ -12,6 +12,7 @@ final class PlaybackSession: ObservableObject {
         let details: Bool
         let nowPlaying: Bool
         let remember: Bool
+        let seekRevision: Int
     }
 
     @Published private(set) var reading = Reading()
@@ -389,7 +390,11 @@ final class PlaybackSession: ObservableObject {
                     media.clear()
                 }
             }
-            try? await Task.sleep(for: .seconds(1))
+            // Catch the first actionable Play screen promptly. Once there is a
+            // video sample, keep position retries and recovery on their usual cadence.
+            let waitingForVideo = starting && reading.state == nil && browser.awaitingRequestedPlay &&
+                !browser.loading && browser.canShowInfo && !playerBlocked && !offline && !system.isLocked
+            try? await Task.sleep(for: waitingForVideo ? .milliseconds(200) : .seconds(1))
         }
     }
 

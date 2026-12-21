@@ -324,7 +324,6 @@ final class WindowControls: NSObject, ObservableObject {
         guard let window, !fullScreen, !cinemaMode else { return }
         let screens = NSScreen.screens
         guard let screen = screens.first(where: { $0 == window.screen }) ?? screens.first else { return }
-        let transitioning = changingSize
         changingSize = true
         defer {
             changingSize = false
@@ -349,7 +348,9 @@ final class WindowControls: NSObject, ObservableObject {
             fitted = Self.fitted(target, minimum: minimum, screen: display.visibleFrame)
         }
         window.level = miniPlayer || floating ? .floating : .normal
-        transition(window, to: fitted, animate: transitioning && destination == nil)
+        // A synchronous resize animation blocks playback controls and forces
+        // the video surface through intermediate sizes on every mode change.
+        transition(window, to: fitted, animate: false)
     }
 
     private func transition(_ window: NSWindow, to frame: NSRect, animate: Bool) {

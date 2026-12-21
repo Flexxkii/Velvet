@@ -340,7 +340,7 @@ struct NavigationCommands: Commands {
                 .keyboardShortcut("t", modifiers: [.command, .shift])
                 .disabled(controls.miniPlayer)
             Divider()
-            Button("Play Test Episode – Our Planet II") { browser.load(Browser.episode) }
+            Button("Play Test Episode – Our Planet II") { browser.startPlayback(at: Browser.episode) }
         }
     }
 }
