@@ -11,7 +11,7 @@
 <p align="center">
   <a href="#build-and-run"><strong>Build</strong></a> &nbsp;·&nbsp;
   <a href="docs/guide.md">Guide</a> &nbsp;·&nbsp;
-  <a href="PLAYBACK.md">Playback tests</a> &nbsp;·&nbsp;
+  <a href="PLAYBACK.md">Playback</a> &nbsp;·&nbsp;
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
@@ -44,14 +44,14 @@ Velvet ships as source. The build script creates a sandboxed app with an ad hoc 
 
 ## While you watch
 
-| Feature | Default shortcut | What it does |
-| --- | :---: | --- |
-| Universal Search | <kbd>⌘K</kbd> | Find a saved title, a note, a collection or a command from the keyboard. |
-| Scene bookmarks | <kbd>⌘B</kbd> | Save the current timestamp with a name, note and folder. |
-| Smart Replay | <kbd>⇧⌘R</kbd> | Replay 15 seconds with temporary subtitles when a matching track is available. |
-| Mini Player | <kbd>⇧⌘M</kbd> | Float the video above other windows and snap it to a corner. |
-| Cinema Mode | <kbd>⇧⌘C</kbd> | Choose a screen, hide idle controls and dim your other displays. |
-| Playback Information | <kbd>⌘I</kbd> | Inspect resolution, bitrate, codec and dropped frames as readings become available. |
+| Shortcut | What you can do |
+| :---: | --- |
+| <kbd>⌘K</kbd> | Use **Universal Search** to find a saved title, a note, a collection or a command. |
+| <kbd>⌘B</kbd> | **Bookmark a scene** with a timestamp, name, note and folder. |
+| <kbd>⇧⌘R</kbd> | **Smart Replay** rewinds 15 seconds and briefly turns on subtitles when available. |
+| <kbd>⇧⌘M</kbd> | Float the **Mini Player** above other windows and snap it to a corner. |
+| <kbd>⇧⌘C</kbd> | Pick a screen for **Cinema Mode** and dim your other displays. |
+| <kbd>⌘I</kbd> | Open **Playback Information** to see resolution, bitrate, codec and dropped frames when available. |
 
 Press <kbd>⌘/</kbd> to show keyboard shortcuts. The [user guide](docs/guide.md) covers Up Next, per-profile libraries, audio preferences, sleep timers and App Lock.
 
