@@ -31,12 +31,15 @@ struct Sidebar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
     @ObservedObject var history: WatchHistory
-    private enum Destination: Hashable { case web(Catalogue), local(LibrarySection) }
+    @AppStorage("appearance") private var appearance = Appearance.dark
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage("sidebarOrder") private var order = ""
+    @AppStorage("sidebarHidden") private var hidden = ""
 
-    private var selection: Binding<Destination?> {
+    private var selection: Binding<SidebarDestination?> {
         Binding(get: {
             if let section = browser.library { return .local(section) }
-            return Catalogue(url: browser.url).map(Destination.web)
+            return Catalogue(url: browser.url).map(SidebarDestination.web)
         }, set: { destination in
             guard let destination else { return }
             switch destination {
@@ -54,48 +57,26 @@ struct Sidebar: View {
                     .resizable().frame(width: 32, height: 32)
                     .accessibilityHidden(true)
                 Text("Velvet").font(.system(.title2, design: .rounded, weight: .bold))
-                Spacer()
-                Button("Universal Search", systemImage: "command") { browser.sheet = .palette }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .help("Universal Search (⌘K)")
+                Spacer(minLength: 0)
+                Button { browser.sheet = .palette } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass")
+                        shortcutHint("⌘K")
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Universal Search")
+                .help("Universal Search (⌘K)")
+                Button("Customize Sidebar", systemImage: "slider.horizontal.3") { browser.sheet = .sidebarSettings }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Customize Sidebar")
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
 
-
-
+            let excluded = Set(hidden.split(separator: ",").map(String.init))
             List(selection: selection) {
-                Section("Discover") {
-                    itemLabel("Home", symbol: "house", shortcut: "⌘0", selected: browser.library == .home)
-                        .tag(Destination.local(.home))
-                    itemLabel("Search", symbol: "magnifyingglass", shortcut: "⌘F", selected: browser.library == .search)
-                        .tag(Destination.local(.search))
-                    ForEach(Catalogue.allCases.filter { $0 != .library }) { item in
-                        row(item)
-                    }
-                }
-                Section("Library") {
-                    ForEach(LibrarySection.allCases, id: \.self) { section in
-                        itemLabel(section.rawValue, symbol: section.icon,
-                                  shortcut: section == .queue && !history.personal.queue.isEmpty ? String(history.personal.queue.count) : nil,
-                                  selected: browser.library == section)
-                            .tag(Destination.local(section))
-                        if section == .favourites { row(.library) }
-                    }
-                }
-                Section("Collections") {
-                    ForEach(history.personal.collections) { collection in
-                        itemLabel(collection.name, symbol: "folder", shortcut: nil,
-                                  selected: browser.library == .collection(collection.id))
-                            .tag(Destination.local(.collection(collection.id)))
-                    }
-                    Button { browser.sheet = .newCollection } label: {
-                        itemLabel("New Collection…", symbol: "plus", shortcut: nil)
-                    }.buttonStyle(.plain).selectionDisabled().disabled(!history.recognized)
-                }
-                if let title = history.recent {
-                    Section("Resume") {
-                        ContinueWatchingRow(item: title) { browser.resume(title) }
-                    }
+                ForEach(SidebarSection.ordered(order).filter { !excluded.contains($0.id) }) { section in
+                    content(for: section, excluding: excluded)
                 }
             }
             .listStyle(.sidebar)
@@ -125,11 +106,50 @@ struct Sidebar: View {
         }
     }
 
-    private func row(_ destination: Catalogue) -> some View {
-        let shortcut = Catalogue.allCases.firstIndex(of: destination).map { "⌘\($0 + 1)" }
-        return itemLabel(destination.name, symbol: destination.symbol, shortcut: shortcut,
-                         selected: selection.wrappedValue == .web(destination))
-            .tag(Destination.web(destination))
+    @ViewBuilder private func content(for section: SidebarSection, excluding hidden: Set<String>) -> some View {
+        switch section {
+        case .discover, .library:
+            let items = section.destinations.filter { !hidden.contains($0.setting) }
+            if !items.isEmpty {
+                Section(header: sectionHeader(section)) {
+                    ForEach(items, id: \.self) { item in
+                        let showCount = item == .local(.queue) && !history.personal.queue.isEmpty
+                        itemLabel(item.name, symbol: item.symbol,
+                                  shortcut: showCount ? String(history.personal.queue.count) : item.shortcut,
+                                  selected: selection.wrappedValue == item)
+                            .tag(item)
+                    }
+                }
+            }
+        case .collections:
+            Section(header: sectionHeader(section)) {
+                ForEach(history.personal.collections) { collection in
+                    itemLabel(collection.name, symbol: "folder", shortcut: nil,
+                              selected: browser.library == .collection(collection.id))
+                        .tag(SidebarDestination.local(.collection(collection.id)))
+                }
+                Button { browser.sheet = .newCollection } label: {
+                    itemLabel("New Collection…", symbol: "plus", shortcut: nil)
+                }.buttonStyle(.plain).selectionDisabled().disabled(!history.recognized)
+            }
+        case .resume:
+            if let title = history.recent {
+                Section(header: sectionHeader(section)) {
+                    ContinueWatchingRow(item: title) { browser.resume(title) }
+                }
+            }
+        }
+    }
+
+    // The standard sidebar uses translucent labels on a material. Give
+    // secondary information a predictable contrast on pure black.
+    private var secondaryLabel: Color {
+        appearance == .oled ? Color(white: contrast == .increased ? 0.9 : 0.67) : .secondary
+    }
+
+    @ViewBuilder private func sectionHeader(_ section: SidebarSection) -> some View {
+        if appearance == .oled { Text(section.name).foregroundStyle(secondaryLabel) }
+        else { Text(section.name) }
     }
 
     private func itemLabel(_ title: String, symbol: String, shortcut: String?, selected: Bool = false) -> some View {
@@ -137,7 +157,7 @@ struct Sidebar: View {
             Image(systemName: symbol)
                 .symbolVariant(selected ? .fill : .none)
                 .font(.title3)
-                .foregroundStyle(selected ? .primary : .secondary)
+                .foregroundStyle(selected ? Color.primary : secondaryLabel)
                 .frame(width: 20)
                 .accessibilityHidden(true)
             Text(title).font(.body.weight(selected ? .semibold : .regular)).lineLimit(1)
@@ -150,7 +170,7 @@ struct Sidebar: View {
     private func shortcutHint(_ keys: String) -> some View {
         Text(keys)
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryLabel)
             .fixedSize()
             .accessibilityHidden(true)
     }
@@ -183,6 +203,8 @@ struct NavigationCommands: Commands {
                 .disabled(!available)
         }
         CommandGroup(replacing: .help) {
+            Button("What’s New in Velvet") { browser.sheet = .whatsNew }
+                .disabled(!canPresent)
             Button("Keyboard Shortcuts") { browser.sheet = .shortcuts }.keyboardShortcut("/")
                 .disabled(!available)
         }
@@ -202,6 +224,7 @@ struct NavigationCommands: Commands {
             ForEach(LibrarySection.allCases, id: \.self) { section in
                 Button(section.rawValue) { browser.showLibrary(section) }.disabled(!canPresent)
             }
+            collectionCommands
             Divider()
             Button("Back", action: browser.back).keyboardShortcut("[")
                 .disabled(!browser.canGoBack && !browser.hasReturnSection && browser.library == nil)
@@ -216,6 +239,28 @@ struct NavigationCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
             }
         }
+    }
+
+    private var collectionCommands: some View {
+        let profile = history.profileKey
+        return Group {
+            Button("New Collection…") {
+                guard canPresent, let profile, profile == history.profileKey else { return }
+                browser.sheet = .newCollection
+            }
+            if !browser.accessLocked, profile != nil, !history.personal.collections.isEmpty {
+                Menu("Collections") {
+                    ForEach(history.personal.collections) { collection in
+                        Button(collection.name) {
+                            guard canPresent, profile == history.profileKey,
+                                  history.personal.collections.contains(where: { $0.id == collection.id }) else { return }
+                            browser.showLibrary(.collection(collection.id))
+                        }
+                    }
+                }
+            }
+        }
+        .disabled(!canPresent || profile == nil)
     }
 
     private var playbackCommands: some View {

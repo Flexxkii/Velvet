@@ -157,7 +157,7 @@ private struct MenuBarPlayer: View {
         }
         .disabled(!browser.canShowInfo || browser.loading || session.system.isLocked)
         .padding(16).frame(width: 330).fixedSize(horizontal: false, vertical: true)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(appearance == .oled ? Color.black : Color(nsColor: .windowBackgroundColor))
         .preferredColorScheme(appearance.colorScheme)
         .tint(.red)
     }

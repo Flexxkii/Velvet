@@ -88,6 +88,7 @@ final class WatchHistory: ObservableObject {
     @Published private(set) var searches: [String] = []
     @Published private(set) var removedFromQueue: SavedTitle?
     private var removedIndex = 0
+    @Published private(set) var deletedBookmark: (scene: SceneBookmark, index: Int)?
     @Published private(set) var hasBackup = false
     @Published private(set) var libraryRevision = 0
     @Published private(set) var profileKey: String?
@@ -164,7 +165,7 @@ final class WatchHistory: ObservableObject {
         ViewerPreferences(defaults: defaults).activate(key)
         profileKey = key
         searches = []
-        removedFromQueue = nil
+        clearUndo()
         lastSave = nil
         ignorePath = nil
         titles = []
@@ -194,7 +195,12 @@ final class WatchHistory: ObservableObject {
         guard privateViewing != enabled else { return }
         if enabled { save() }
         privateViewing = enabled
+        clearUndo()
+    }
+
+    private func clearUndo() {
         removedFromQueue = nil
+        deletedBookmark = nil
     }
 
     func recordSearch(_ raw: String) {
@@ -242,7 +248,7 @@ final class WatchHistory: ObservableObject {
         libraryRevision += 1
         clear(whileWatching: path)
         clearSearches()
-        removedFromQueue = nil
+        clearUndo()
         bookmarks = []
         personal = PersonalLibrary()
         privacy = ProfilePrivacy()
@@ -269,14 +275,36 @@ final class WatchHistory: ObservableObject {
 
     func updateBookmark(_ scene: SceneBookmark, remove: Bool = false) {
         guard let profileKey, scene.item.point.valid else { return }
-        snapshot()
         var updated = bookmarks
-        if let index = updated.firstIndex(where: { $0.id == scene.id }) {
-            if remove { updated.remove(at: index) } else { updated[index] = scene }
-        } else if !remove { updated.insert(scene, at: 0) }
+        if remove {
+            guard let index = updated.firstIndex(of: scene) else { return }
+            deletedBookmark = (updated.remove(at: index), index)
+        } else {
+            deletedBookmark = nil
+            if let index = updated.firstIndex(where: { $0.id == scene.id }) { updated[index] = scene }
+            else { updated.insert(scene, at: 0) }
+        }
+        snapshot()
         bookmarks = updated
+        saveBookmarks(profileKey)
+    }
+
+    func discardBookmarkUndo() {
+        if deletedBookmark != nil { deletedBookmark = nil }
+    }
+
+    func undoBookmarkDeletion(_ id: UUID) {
+        guard let profileKey, let deleted = deletedBookmark, deleted.scene.id == id else { return }
+        deletedBookmark = nil
+        guard deleted.index <= bookmarks.count, !bookmarks.contains(where: { $0.id == id }) else { return }
+        snapshot()
+        bookmarks.insert(deleted.scene, at: deleted.index)
+        saveBookmarks(profileKey)
+    }
+
+    private func saveBookmarks(_ key: String) {
         var scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
-        scenes[profileKey] = updated
+        scenes[key] = bookmarks
         write(scenes, key: Self.bookmarkKey)
     }
 
@@ -318,14 +346,12 @@ final class WatchHistory: ObservableObject {
         guard try JSONEncoder().encode(merged).count <= LibraryArchive.maxBytes else { throw LibraryError.tooLarge }
         snapshot()
         libraryRevision += 1
-        removedFromQueue = nil
+        clearUndo()
         titles = merged.titles
         bookmarks = merged.bookmarks
         personal = merged.personal
         save(force: true)
-        var scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
-        scenes[key] = bookmarks
-        write(scenes, key: Self.bookmarkKey)
+        saveBookmarks(key)
         savePersonal(key)
     }
 
@@ -414,6 +440,14 @@ final class WatchHistory: ObservableObject {
         let enabled: Bool
     }
 
+    // An update may arrive before Netflix identifies the profile. Preserve
+    // the viewer’s launch choice until the sheet closes and we can route it.
+    func consumeLaunch(ready: Bool, sheet: AppSheet?) -> Bool {
+        guard launchPending, ready, sheet != .updates else { return false }
+        launchPending = false
+        return true
+    }
+
     func identify(_ page: Page, in browser: Browser, mayResume: @MainActor () -> Bool) async {
         if !page.enabled {
             if defaults.object(forKey: Self.key) != nil { clear() }
@@ -473,8 +507,8 @@ final class WatchHistory: ObservableObject {
                 select(profile: nil)
             }
             let dashboard = defaults.object(forKey: "launchDashboard") as? Bool ?? true
-            if launchPending, recognized || (!dashboard && ContinuousClock.now >= deadline) {
-                launchPending = false
+            let ready = recognized || (!dashboard && ContinuousClock.now >= deadline)
+            if consumeLaunch(ready: ready, sheet: browser.sheet) {
                 if recognized, mayResume(), dashboard {
                     browser.showLibrary(.home)
                 } else if !privateViewing, let recent, defaults.bool(forKey: "resumeAtLaunch"), mayResume() {

@@ -2,6 +2,10 @@
 # Package the already-built, signed application, then verify both copies.
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ $# -gt 1 || ( $# -gt 0 && "$1" != --release ) ]]; then
+    echo "Usage: ./package.sh [--release]" >&2
+    exit 1
+fi
 app="$PWD/build/Velvet.app"
 info="$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw "$info")"
@@ -52,3 +56,17 @@ for ext in dmg zip; do
     mv "$work/$base.$ext" build/
     shasum -a 256 "build/$base.$ext"
 done
+
+# Local packages need no release credentials. Stage a matching pair for GitHub
+# only after the image has passed all layout, signature and contents checks.
+if [[ "${1:-}" == --release ]]; then
+    [[ "$(lipo -archs "$app/Contents/MacOS/Velvet")" == arm64 ]]
+    release_dir="build/release-$version"
+    image="$base-arm64-unnotarized.dmg"
+    cp "build/$base.dmg" "$work/$image"
+    swiftc Packaging/SignUpdate.swift -o .build/velvet-sign-update
+    .build/velvet-sign-update "$work/$image" "$work/velvet-update.json"
+    mkdir -p "$release_dir"
+    mv "$work/$image" "$work/velvet-update.json" "$release_dir/"
+    shasum -a 256 "$release_dir/$image" "$release_dir/velvet-update.json"
+fi

@@ -101,6 +101,7 @@ struct Library: View {
     @State private var renaming: TitleCollection?
     @State private var deleting = false
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var folder = ""
     @State private var sort = Sort.saved
     @AppStorage("hideCompleted") private var hideCompleted = false
@@ -149,11 +150,12 @@ struct Library: View {
             Divider()
             content(entries).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(.background)
-        .sheet(item: $editing) { SceneEditor(history: history, scene: $0, editing: true).privacyCurtain(concealed) }
-        .sheet(item: $renaming) { CollectionEditor(browser: browser, history: history, collection: $0).privacyCurtain(concealed) }
+        .velvetBackground()
+        .sheet(item: $editing) { SceneEditor(history: history, scene: $0, editing: true).privacyCurtain(concealed).velvetBackground(transparent: true) }
+        .sheet(item: $renaming) { CollectionEditor(browser: browser, history: history, collection: $0).privacyCurtain(concealed).velvetBackground(transparent: true) }
         .onChange(of: history.profileKey) { editing = nil; renaming = nil; query = ""; folder = ""; deleting = false }
         .onChange(of: history.folders) { if !history.folders.contains(folder) { folder = "" } }
+        .onDisappear { if section == .bookmarks { history.discardBookmarkUndo() } }
         .confirmationDialog("Delete this collection?", isPresented: $deleting) {
             Button("Delete Collection", role: .destructive) {
                 guard let id = collection?.id else { return }
@@ -183,7 +185,7 @@ struct Library: View {
             }
             HStack(spacing: 12) {
                 TextField(section == .bookmarks ? "Search scenes, titles and notes" : "Search titles", text: $query)
-                    .textFieldStyle(.roundedBorder).frame(maxWidth: 340)
+                    .textFieldStyle(.roundedBorder).focused($searchFocused).frame(maxWidth: 340)
                 if section == .bookmarks && !history.folders.isEmpty {
                     Picker("Folder", selection: $folder) {
                         Text("All Folders").tag("")
@@ -205,7 +207,22 @@ struct Library: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             }
+            if section == .bookmarks, !concealed, let scene = history.deletedBookmark?.scene {
+                HStack(spacing: 10) {
+                    Text("Deleted “\(scene.name)”").lineLimit(1).foregroundStyle(.secondary)
+                    Button("Undo") {
+                        guard canChangeBookmarks else { return }
+                        history.undoBookmarkDeletion(scene.id)
+                    }
+                    .keyboardShortcut(searchFocused || !canChangeBookmarks ? nil : KeyboardShortcut("z"))
+                    .accessibilityLabel("Undo bookmark deletion")
+                }.font(.callout)
+            }
         }
+    }
+
+    private var canChangeBookmarks: Bool {
+        browser.library == .bookmarks && !browser.accessLocked && !concealed && browser.sheet == nil && editing == nil
     }
 
     @ViewBuilder private func content(_ items: [Entry]) -> some View {
@@ -332,7 +349,11 @@ struct Library: View {
         LibraryActions(history: history, item: entry.title)
         if let scene = entry.scene {
             Button("Edit Bookmark…", systemImage: "pencil") { editing = scene }
-            Button("Delete Bookmark", role: .destructive) { history.updateBookmark(scene, remove: true) }
+            Button("Delete Bookmark", role: .destructive) {
+                guard canChangeBookmarks else { return }
+                searchFocused = false
+                history.updateBookmark(scene, remove: true)
+            }
         } else if section == .watching || section == .recent, let title = entry.progress {
             if title.completed != true {
                 Button(title.hiddenFromResume == true ? "Show in Continue Watching" : "Remove from Continue Watching") {

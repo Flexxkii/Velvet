@@ -141,7 +141,7 @@ struct HomeDashboard: View {
             }.padding(24).padding(.bottom, browser.playerInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ShelfAnchor(store: browser.homeState, row: "vertical", profile: history.profileKey))
-        }.background(.background)
+        }.velvetBackground()
         .onAppear { if let profile = history.profileKey { browser.homeState.bind(profile) } }
     }
 
