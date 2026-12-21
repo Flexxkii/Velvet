@@ -5,7 +5,12 @@ public struct PlaybackStats: Equatable, Sendable {
     public private(set) var videoKbps: Int?
     public private(set) var codec: String?
     public private(set) var hdrSupported: Bool?
-    public private(set) var isPlaying: Bool?
+    public private(set) var renderingState: String?
+    public private(set) var frameRate: Double?
+    public private(set) var droppedFrames: Int?
+    public private(set) var totalFrames: Int?
+
+    public var isPlaying: Bool? { renderingState.map { $0 == "Playing" } }
 
     /// Cinematic crops can have fewer than 2160 lines at full UHD width.
     public var is4K: Bool {
@@ -28,10 +33,18 @@ public struct PlaybackStats: Equatable, Sendable {
             } else if let match = line.prefixMatch(of: /\s*HDR support:\s*(true|false)\b/) {
                 hdrSupported = match.1 == "true"
             } else if let match = line.wholeMatch(of: /\s*Rendering state:\s*(Playing|Paused|Buffering|Stopped|Ended)\s*/) {
-                isPlaying = match.1 == "Playing"
+                renderingState = String(match.1)
+            } else if let match = line.wholeMatch(of: /\s*Framerate:\s*(\d+(?:\.\d+)?)\s*/),
+                      let fps = Double(match.1), fps.isFinite {
+                frameRate = fps
+            } else if let match = line.wholeMatch(of: /\s*Total Frames:\s*(\d+)\s*/) {
+                totalFrames = Int(match.1)
+            } else if let match = line.wholeMatch(of: /\s*Total Dropped Frames:\s*(\d+)\s*/) {
+                droppedFrames = Int(match.1)
             }
         }
-        if videoKbps == nil && codec == nil && hdrSupported == nil && isPlaying == nil {
+        if videoKbps == nil && codec == nil && hdrSupported == nil && renderingState == nil
+            && frameRate == nil && totalFrames == nil && droppedFrames == nil {
             return nil
         }
     }

@@ -4,28 +4,40 @@ import Playback
 
 @MainActor
 final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
-    static let home = URL(string: "https://www.netflix.com/browse")!
+    static let home = Catalogue.home.url
     static let episode = URL(string: "https://www.netflix.com/watch/81236554")!
 
-    let webView: WKWebView
+    let webView: CinemaWebView
     @Published private(set) var url: URL?
     @Published private(set) var loading = false
+    @Published private(set) var progress = 0.0
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var failure: String?
     private var retryURL = home
 
+    var isPlayer: Bool { NetflixURL.isPlayer(url) }
+    var canShowInfo: Bool { isPlayer && failure == nil }
+
+    var title: String {
+        if isPlayer { return "Now Watching" }
+        if let page = Catalogue(url: url) { return page.name }
+        if Catalogue.query(in: url) != nil { return "Search Results" }
+        return url?.host ?? "iNetflix"
+    }
+
     override init() {
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = true
         config.websiteDataStore = .default()
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = CinemaWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.underPageBackgroundColor = .black
         webView.publisher(for: \.url).removeDuplicates().assign(to: &$url)
         webView.publisher(for: \.isLoading).removeDuplicates().assign(to: &$loading)
+        webView.publisher(for: \.estimatedProgress).removeDuplicates().assign(to: &$progress)
         webView.publisher(for: \.canGoBack).removeDuplicates().assign(to: &$canGoBack)
         webView.publisher(for: \.canGoForward).removeDuplicates().assign(to: &$canGoForward)
         load(Self.home)
@@ -35,6 +47,13 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         failure = nil
         webView.load(URLRequest(url: destination))
     }
+
+    func open(_ destination: Catalogue) {
+        load(destination.url)
+    }
+
+    func back() { webView.goBack() }
+    func forward() { webView.goForward() }
 
     func reload() {
         if failure != nil { load(retryURL) } else { webView.reload() }
@@ -85,8 +104,27 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 }
 
+final class CinemaWebView: WKWebView {
+    var search: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // The Netflix player treats even modified F keys as a full-screen request.
+        // Give the Mac search command priority, and keep plain F for the player.
+        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers == "f", fullscreenState == .notInFullscreen, let search {
+            search()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 struct PlayerView: NSViewRepresentable {
     let browser: Browser
-    func makeNSView(context: Context) -> WKWebView { browser.webView }
+    let search: () -> Void
+    func makeNSView(context: Context) -> WKWebView {
+        browser.webView.search = search
+        return browser.webView
+    }
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
