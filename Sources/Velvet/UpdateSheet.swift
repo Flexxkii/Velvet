@@ -75,10 +75,7 @@ struct UpdateSheet: View {
             guard panel.runModal() == .OK, let url = panel.url, !Task.isCancelled else { return }
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
-            try await Self.save(data, to: url, release: item)
-            try Task.checkCancellation()
-            let opened = NSWorkspace.shared.open(url)
-            if !opened { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            let opened = try await Self.saveAndOpen(data, to: url, release: item)
             instructions = (opened ? "" : "Open the selected disk image in Finder. ") +
                 "Quit Velvet, then drag Velvet into Applications and choose Replace."
         } catch {
@@ -86,9 +83,37 @@ struct UpdateSheet: View {
         }
     }
 
-    private nonisolated static func save(_ data: Data, to url: URL, release: UpdateFeed) async throws {
+    static func saveAndOpen(_ data: Data, to export: URL, release: UpdateFeed,
+                            open: (URL) -> Bool = { NSWorkspace.shared.open($0) },
+                            reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }) async throws -> Bool {
+        let installer = try await stage(data, exportingTo: export, release: release)
+        if Task.isCancelled {
+            try? FileManager.default.removeItem(at: installer.deletingLastPathComponent())
+            throw CancellationError()
+        }
+        // Finder may still need the image after the sheet closes or Velvet quits.
+        // Leave successful handoffs in temporary storage for macOS to reclaim.
+        if open(installer) { return true }
+        reveal(installer)
+        return false
+    }
+
+    @concurrent private static func stage(_ data: Data, exportingTo export: URL, release: UpdateFeed) async throws -> URL {
         try Task.checkCancellation()
-        try data.write(to: url, options: .atomic)
-        try release.verify(Data(contentsOf: url))
+        // Other writers may control the chosen folder. Never read or launch its copy.
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appending(component: "Velvet-\(UUID())", directoryHint: .isDirectory)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        do {
+            let installer = directory.appending(component: release.filename)
+            try data.write(to: installer, options: .withoutOverwriting)
+            try release.verify(Data(contentsOf: installer))
+            try Task.checkCancellation()
+            try data.write(to: export, options: .atomic)
+            return installer
+        } catch {
+            try? files.removeItem(at: directory)
+            throw error
+        }
     }
 }
