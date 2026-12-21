@@ -12,7 +12,7 @@ struct INetflixApp: App {
 
     var body: some Scene {
         Window("iNetflix", id: "player") {
-            CinemaWindow(browser: browser, controls: controls, timer: timer, recent: actions.history)
+            CinemaWindow(browser: browser, controls: controls, timer: timer, recent: actions.history, session: actions.session)
                 .onAppear {
                     actions.browser = browser
                     actions.controls = controls
@@ -23,7 +23,8 @@ struct INetflixApp: App {
         .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
         .commands {
-            NavigationCommands(browser: browser, controls: controls, timer: timer)
+            NavigationCommands(browser: browser, controls: controls, timer: timer,
+                               history: actions.history, session: actions.session)
         }
         Settings {
             Preferences(history: actions.history, browser: browser)
@@ -45,13 +46,16 @@ private struct CinemaWindow: View {
     @AppStorage("immersiveDelay") private var immersiveDelay = 2.5
     @AppStorage("pauseWhenMinimized") private var pauseWhenMinimized = true
     @AppStorage("nowPlaying") private var nowPlaying = true
-    @StateObject private var session = PlaybackSession()
+    @AppStorage("showFinishTime") private var showFinishTime = false
+    @AppStorage("showPlaybackHUD") private var showPlaybackHUD = true
+    @AppStorage("autoFullScreen") private var autoFullScreen = false
+    @ObservedObject var session: PlaybackSession
     @StateObject private var immersion = ImmersivePlayback()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var sidebarVisible: Bool { controls.columns != .detailOnly }
     private var hideDelay: Double? {
-        guard immersivePlayback, browser.canShowInfo, !browser.loading, !sidebarVisible,
+        guard immersivePlayback, browser.canShowInfo, !browser.loading, !sidebarVisible, browser.sheet == nil,
               !controls.showingInfo, !controls.minimized, session.reading.playingVideo,
               session.retryMessage == nil, !controls.miniPlayer else { return nil }
         return immersiveDelay
@@ -75,7 +79,14 @@ private struct CinemaWindow: View {
             PlayerView(browser: browser, controls: controls)
                 .background(.black, ignoresSafeAreaEdges: [])
                 .overlay {
-                    if controls.miniPlayer && browser.canShowInfo {
+                    if browser.canShowInfo && !controls.miniPlayer && !controls.showingInfo &&
+                        session.retryMessage == nil && browser.sheet == nil {
+                        CinemaOverlay(reading: session.reading, volumePercent: session.volumePercent,
+                                      showFinishTime: showFinishTime, showPlaybackHUD: showPlaybackHUD)
+                            .id(browser.requestedPath)
+                    }
+                    if controls.miniPlayer && browser.canShowInfo && session.retryMessage == nil &&
+                        session.prompt == nil && browser.notice == nil && !(session.offline && !session.reading.playingVideo) {
                         MiniPlayerOverlay(controls: controls, reading: session.reading,
                                           history: session.history, transport: browser.transport)
                     }
@@ -100,6 +111,13 @@ private struct CinemaWindow: View {
                     } else if session.offline && !session.reading.playingVideo && browser.failure == nil {
                         Label("You’re offline", systemImage: "wifi.slash")
                             .padding(10).background(.regularMaterial, in: Capsule()).padding(12)
+                    } else if let prompt = session.prompt, browser.canShowInfo, browser.sheet == nil {
+                        SkipNotice(prompt: prompt, cancel: session.cancelSkip)
+                    } else if let notice = browser.notice, browser.isPlayer {
+                        Text(notice)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(.top, 16).allowsHitTesting(false)
                     } else if browser.loading {
                         ProgressView(value: browser.progress)
                             .progressViewStyle(.linear)
@@ -116,10 +134,16 @@ private struct CinemaWindow: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: controls.minimum.width, minHeight: controls.minimum.height)
         .background(WindowReader(attach: controls.attach))
-        .sheet(item: $browser.sheet) { sheet in
+        .sheet(item: $browser.sheet, onDismiss: browser.didDismissSheet) { sheet in
             switch sheet {
             case .link: LinkSheet(open: browser.load)
             case .shortcuts: ShortcutSheet()
+            case .episodes: EpisodeNavigator(browser: browser, session: session)
+            case .palette: CommandPalette(browser: browser, controls: controls, history: recent, session: session)
+            case .library: Library(browser: browser, history: recent, section: .watching)
+            case .recent: Library(browser: browser, history: recent, section: .recent)
+            case .bookmarks: Library(browser: browser, history: recent, section: .bookmarks)
+            case .bookmark: AddBookmark(browser: browser, history: recent, session: session)
             }
         }
     }
@@ -160,7 +184,15 @@ private struct CinemaWindow: View {
             .onChange(of: hideDelay, initial: true) {
                 immersion.setActive(hideDelay != nil, window: controls.window, seconds: hideDelay)
             }
+            .onChange(of: session.reading.playingVideo, initial: true) {
+                if session.reading.playingVideo && browser.isPlayer {
+                    let allowed = autoFullScreen && browser.canShowInfo && !controls.fullScreen &&
+                        !controls.miniPlayer && !controls.minimized && browser.sheet == nil
+                    immersion.playbackStarted(window: controls.window, autoFullScreen: allowed)
+                }
+            }
             .onDisappear {
+                immersion.leavePlayer()
                 immersion.stop()
                 recent.save()
                 session.system.stop()
@@ -171,6 +203,7 @@ private struct CinemaWindow: View {
                 controls.saveFrame()
             }
             .onChange(of: browser.isPlayer) { _, active in
+                if !active { immersion.leavePlayer() }
                 withAnimation(reduceMotion ? nil : .default) {
                     controls.playerChanged(active: active, hideSidebar: autoHideSidebar)
                 }
@@ -210,7 +243,13 @@ private struct CinemaWindow: View {
                 }
                 Button("Reload", systemImage: "arrow.clockwise", action: browser.reload)
                     .help("Reload (⌘R)")
-                if browser.canShowInfo { miniPlayerButton }
+                if browser.canShowInfo {
+                    Button("Episodes", systemImage: "rectangle.stack") { browser.sheet = .episodes }
+                        .help("Episodes (⌘E)").disabled(browser.loading)
+                    Button("Add Bookmark", systemImage: "bookmark") { browser.sheet = .bookmark }
+                        .help("Add Bookmark (⌘B)").disabled(browser.loading)
+                    miniPlayerButton
+                }
                 Toggle("Keep on Top", systemImage: controls.floating ? "pin.fill" : "pin", isOn: $controls.floating)
                     .help(controls.floating ? "Return to normal window level" : "Keep on top (⇧⌘T)")
                 Button("Toggle Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {

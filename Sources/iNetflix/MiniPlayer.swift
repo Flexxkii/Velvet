@@ -69,6 +69,7 @@ private final class MiniPlayerPointer: ObservableObject {
     private var task: Task<Void, Never>?
     private var lastMove = ContinuousClock.now
     private weak var window: NSWindow?
+    var overControls = false
 
     func start(window: NSWindow?) {
         stop()
@@ -90,13 +91,9 @@ private final class MiniPlayerPointer: ObservableObject {
                 catch { return }
                 guard let self, !Task.isCancelled else { return }
                 if last != self.lastMove { continue }
-                if let window = self.window, window.isKeyWindow {
-                    let p = window.mouseLocationOutsideOfEventStream
-                    if abs(p.x - window.frame.width / 2) < 121 &&
-                       abs(p.y - window.frame.height / 2) < 23 {
-                        self.lastMove = .now
-                        continue
-                    }
+                if self.overControls && self.window?.isKeyWindow == true {
+                    self.lastMove = .now
+                    continue
                 }
                 self.visible = false
                 self.task = nil
@@ -111,6 +108,7 @@ private final class MiniPlayerPointer: ObservableObject {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         window = nil
+        overControls = false
     }
 }
 
@@ -133,21 +131,24 @@ struct MiniPlayerOverlay: View {
     }
 
     var body: some View {
-        controlBar
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onAppear { pointer.start(window: controls.window) }
-            .onDisappear { pointer.stop() }
-            .onHover { inside in
-                if inside { pointer.reveal() }
-            }
-            .onChange(of: MiniPlayerLayout.aspect(width: reading.width, height: reading.height), initial: true) { _, aspect in
-                if let aspect { controls.updateMiniPlayerAspect(aspect) }
-            }
-            .onChange(of: size) { controls.resizeMiniPlayer(to: size) }
-            .onChange(of: corner) { controls.moveMiniPlayer(to: corner) }
+        // Clear the draggable title bar while leaving Netflix's bottom
+        // transport and captions exposed, including on cinematic crops.
+        GeometryReader { proxy in
+            controlBar
+                .onHover { pointer.overControls = $0 }
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(visible)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
+                .padding(.top, min(34, max(0, (proxy.size.height - 42) / 2)))
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .onAppear { pointer.start(window: controls.window) }
+        .onDisappear { pointer.stop() }
+        .onChange(of: MiniPlayerLayout.aspect(width: reading.width, height: reading.height), initial: true) { _, aspect in
+            if let aspect { controls.updateMiniPlayerAspect(aspect) }
+        }
+        .onChange(of: size) { controls.resizeMiniPlayer(to: size) }
+        .onChange(of: corner) { controls.moveMiniPlayer(to: corner) }
     }
 
     private var controlBar: some View {

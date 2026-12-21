@@ -1,4 +1,4 @@
-# iNetflix 0.5
+# iNetflix 0.6
 
 iNetflix is a local macOS app built with SwiftUI, AppKit and the system WKWebView. Native controls handle navigation, search, window preferences and playback information. Netflix provides the catalogue, sign-in, profile management and protected player. The [live playback report](PLAYBACK.md) records 4K Dolby Vision on the test Mac.
 
@@ -20,11 +20,21 @@ Sign in directly on www.netflix.com. The app remembers the WebKit session across
 
 **Browsing.** The sidebar shows the current section and its keyboard shortcut. When it’s open, iNetflix hides the matching Netflix tabs and search controls. Notifications, profiles and catalogue filters remain available. Collapse the sidebar to restore the full Netflix header. By default the sidebar closes when a title starts and returns to its previous position when you leave the player.
 
-**Continue Watching.** Once you play a title, use the sidebar or the [Dock menu](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationdockmenu%28_%3A%29) to resume it. The sidebar shows the last title and estimated time remaining for the recognized profile. Netflix supplies the resume position. The app can correct a restart at the beginning if the saved position is buffered in the same video. **Settings → General → Resume the last title on launch** is off by default. The Dock menu also offers Home, Search and contextual playback actions.
+**Quick Actions (⌘K).** Type to filter recent titles, saved scenes, sections, settings and commands for the current player. Use ↑ and ↓ to select, Return to run and Escape to close. Choose **Search Netflix** to submit a query. Typing in Quick Actions stays local until you choose that search result.
+
+**Library.** Continue Watching shows unfinished titles. Recently Watched includes completed ones. The app keeps the latest 20 movies or episodes per recognized profile, including their progress, time remaining and available artwork. Use the row menu to remove an entry. The sidebar’s Up Next shortcut and the [Dock menu](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationdockmenu%28_%3A%29) resume the latest unfinished title. Netflix supplies the initial resume position. The app can correct a restart at the beginning if the saved position is buffered in the same video. **Settings → General → Resume the last title on launch** is off by default.
+
+**Bookmarks (⌘B).** Save a scene during playback or while paused. The time is captured when the sheet opens. Name it or accept the timestamp. Find scenes in **Library → Bookmarks** or with ⌘K and use the row menu to rename or delete them. The app checks the title and duration before using Netflix’s timeline or an already buffered segment. If Netflix cannot seek, the app displays the saved time for manual navigation.
+
+**Episodes (⌘E).** Inspect the player’s available episodes, current selection, and any visible descriptions. Use the season controls when Netflix offers them. Choose an episode, Previous or Next, or open the player’s own list with **Show in Netflix**. The sheet closes on selection or when paused playback resumes.
+
+**Watching preferences.** In **Settings → Watching**, enter your preferred audio and subtitle languages as Netflix labels them. Blank fields leave Netflix’s selection alone. The app attempts a matching choice once per title on the recognized profile. Manual changes take priority. ⇧⌘A opens Netflix’s audio and subtitle menu and ⇧⌘S toggles subtitles when the selection is identifiable. Unavailable or ambiguous choices may require the Netflix menu.
+
+**Optional automation.** The Watching tab also has independent switches for intros, recaps and next episodes, all off by default. When Netflix offers a matching button in an active main window, you have three seconds to cancel. A sleep timer set to the end of the episode prevents iNetflix from advancing. Netflix’s own autoplay setting still applies.
 
 **Mini Player.** During a title, press ⇧⌘M or choose **Playback → Enter Mini Player**. The same player shrinks into a resizable floating window. Move the pointer over the video or pause to show the floating controls. Choose a size or corner, skip ten seconds, play, pause, open Playback Information or exit. The window follows the video aspect ratio and snaps near a corner when released. Choose Small, Medium or Large in **Settings → Mini Player** or resize manually. The app remembers the sizes and positions of both windows separately and restores the browsing sidebar on launch. Exit full screen before switching modes.
 
-**Immersive playback.** With the sidebar closed, the toolbar and window buttons hide after 2.5 seconds of playback. Move the pointer to the top edge, pause, or press ⌘I to bring them back. Choose a delay from 1 to 10 seconds in **Settings → Interface**, or toggle **Playback → Immersive Playback**.
+**Immersive playback.** With the sidebar closed, the toolbar and window buttons hide after 2.5 seconds of playback. Move the pointer to the top edge, pause, or press ⌘I to bring them back. Choose a delay from 1 to 10 seconds in **Settings → Interface**, or toggle **Playback → Immersive Playback**. The pointer hides when idle over the active player. Interface settings also offer automatic macOS full screen, a clock with estimated finish time, and momentary volume and seek feedback. Full screen and the clock start off. The app exits full screen on leaving playback only when it initiated that transition.
 
 **Playback controls.** The window title follows the movie or episode when Netflix supplies it. With **Show in Now Playing** enabled, iNetflix supplies the title and timeline to macOS and handles [system media commands](https://developer.apple.com/documentation/MediaPlayer/MPRemoteCommandCenter) for play and pause. macOS chooses the active media app. Use **Playback → Play or Pause** to control iNetflix directly. Minimizing the window [pauses WebKit playback](https://developer.apple.com/documentation/webkit/wkwebview/pauseallmediaplayback%28completionhandler%3A%29) by default. Resume manually after restoring the window. Both options are in **Settings → General**. In **Settings → Playback**, pause on lock and keeping the display awake during playback default to on. Pause when headphones disconnect is optional. Detection depends on the lock notifications and the audio device type macOS reports. A wireless speaker can resemble a headset.
 
@@ -39,10 +49,15 @@ Sign in directly on www.netflix.com. The app remembers the WebKit session across
 | ↓ and ↑ | Adjust video volume |
 | M | Toggle mute |
 | F | Toggle Netflix full screen |
+| ⌘K | Quick Actions |
+| ⌘B | Save the current scene |
+| ⌘E | Browse episodes |
+| ⇧⌘A | Open Audio & Subtitles |
+| ⇧⌘S | Toggle subtitles |
 | ⌘L | Open a Netflix watch or title link without tracking parameters |
 | ⌘/ | Show keyboard shortcuts |
 | ⌘F | Reveal the sidebar and focus search. Press Return to submit. |
-| ⌘1 through ⌘7 | Home, Series, Films, New & Popular, Games, Languages and My Netflix |
+| ⌘1 through ⌘7 | Home, Series, Films, New & Popular, Games, Languages and My List |
 | ⌘[ and ⌘] | Back and forward |
 | ⌘R | Reload the current page |
 | ⇧⌘M | Enter or exit Mini Player |
@@ -59,14 +74,16 @@ The toolbar has a full-screen window button. Netflix's own player also supports 
 1. Choose **Playback → Play Test Episode – Our Planet II** or search for the series and play [Chapter 1, World on the Move](https://www.netflix.com/watch/81236554). Allow playback quality to increase.
 2. Press **⌘I** to see video dimensions and playback state. To see the video codec, bitrate, HDR support and frame counts, close the panel, focus the windowed player, press **Control + Option + Shift + D** to open Netflix’s diagnostics, then press **⌘I**.
 3. Check that the state is **Playing**. The resolution comes from Netflix’s playing bitrate line when available and otherwise from the video element. Dolby Vision is shown only when the video codec identifies it. HDR support by itself cannot establish a Dolby Vision stream.
-4. The panel includes estimated time to first playback, rebuffer count and duration, available audio measurements, dropped-frame percentage and up to 60 recent samples of video width and bitrate. Gaps indicate missing data. **Copy** puts just the current measurements on the clipboard, excluding the title, position and identifiers. **Export** saves a tab-separated text report with measurements, estimates and recent samples using the same exclusions.
+4. **Live** shows current readings. **Session** shows playback health, time to first playback and 4K, resolution changes, average and peak video bitrate, and rebuffer estimates. Time to 4K starts at first playback and excludes observed pauses and seeks. Bitrates use only available playing samples. **Trends** shows up to 60 recent samples of width, bitrate, rebuffering and frame drops. Missing measurements leave gaps. **Copy** includes just the current measurements. **Export** saves a tab-separated session report. Both exclude titles, viewing positions and identifiers.
 5. Close the panel and use the Netflix shortcut again to hide the diagnostics. Netflix can change its shortcut and English field names, so unavailable measurements are omitted.
 
 ## Privacy and limitations
 
 Sign out in Netflix’s account menu. The app uses a separate WebKit session and the default user agent. It restricts main-window navigation to HTTPS Netflix domains. The header adjustment uses a removable stylesheet for known catalogue controls. If Netflix changes its layout, some links may reappear.
 
-**Local history.** Continue Watching stores one title, watch path, position and duration per recognized profile in the app’s local preferences. A hash of the visible profile name is the lookup key. This is separate from Netflix’s own history. Select **Settings → Advanced → Clear Local History** to remove all entries. Disabling the feature also clears them. Recognition uses profile-specific labels in the catalogue and can be unavailable with some languages or layouts. The same display name can produce the same key. Clear local history when changing accounts on a shared Mac.
+**Profile data.** iNetflix stores watch paths, titles, positions, durations, permitted Netflix artwork URLs, scene names and language choices in local preferences. A hash of the visible profile name is the lookup key. The app imports the saved 0.5 title automatically. If identification fails, visit Netflix Home after choosing a profile. Different profiles using the same display name cannot be distinguished reliably.
+
+**Settings → Advanced → Clear Local History** clears automatic viewing records for all profiles on this Mac. Turning history off has the same effect. Bookmarks and language preferences remain available independently. When iNetflix detects Netflix’s sign-out or sign-in page it clears all local profile records, including bookmarks and language choices, to prevent another account with the same profile name from inheriting them. No local removal edits Netflix’s account history.
 
 On watch pages, iNetflix checks the title, timeline and visible video state once per second. The quality badge and information panel also read dimensions and selected visible playback measurements. Quality history is kept in memory and cleared between titles. Brief stalls between samples may go undetected. The app saves no raw diagnostics. Avoid sharing the full Netflix overlay because it can contain device and session identifiers.
 

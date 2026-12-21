@@ -18,90 +18,169 @@ struct ResumePoint: Equatable, Codable {
     }
 }
 
-struct RecentTitle: Equatable, Codable {
-    let name: String
-    let point: ResumePoint
-    var url: URL { Catalogue.home.url.deletingLastPathComponent().appending(path: point.path) }
-    var remaining: String { "\(max(1, Int(ceil((point.duration - point.position) / 60)))) min left" }
+extension ResumePoint {
+    var valid: Bool { ResumePoint(path: path, position: position, duration: duration) != nil }
+    var timestamp: String {
+        let seconds = Int(position)
+        let minutes = seconds / 60
+        return minutes < 60 ? String(format: "%d:%02d", minutes, seconds % 60) :
+            String(format: "%d:%02d:%02d", minutes / 60, minutes % 60, seconds % 60)
+    }
 }
 
-/// The catalogue exposes the current profile through the accessible account
-/// menu. Never read sign-in fields, cookies, hidden account IDs or page state.
+struct RecentTitle: Equatable, Codable, Identifiable {
+    let name: String
+    let point: ResumePoint
+    var completed: Bool? = nil
+    var artwork: URL? = nil
+    var id: String { point.path }
+    var url: URL { Catalogue.home.url.deletingLastPathComponent().appending(path: point.path) }
+    var remaining: String {
+        completed == true ? "Watched" : "\(max(1, Int(ceil((point.duration - point.position) / 60)))) min left"
+    }
+
+    static func imageURL(_ value: String?) -> URL? {
+        guard let value, value.count <= 1200, let url = URL(string: value),
+              url.scheme == "https", let host = url.host, url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil,
+              [".nflximg.net", ".nflximg.com", ".nflxso.net", ".nflxext.com"].contains(where: host.hasSuffix)
+        else { return nil }
+        return url
+    }
+}
+
+struct SceneBookmark: Identifiable, Codable, Equatable {
+    var id = UUID()
+    let item: RecentTitle
+    var name: String
+}
+
+/// Profile names come from Netflix’s visible catalogue. Store only a local
+/// digest as the key. Never associate an unknown profile with the last viewer.
 @MainActor
 final class WatchHistory: ObservableObject {
-    @Published private(set) var recent: RecentTitle?
-    @Published private(set) var recognized = false
-    private var profileKey: String?
+    @Published private(set) var titles: [RecentTitle] = []
+    @Published private(set) var bookmarks: [SceneBookmark] = []
+    @Published private(set) var profileKey: String?
+    var recognized: Bool { profileKey != nil }
+    var unfinished: [RecentTitle] { titles.filter { $0.completed != true } }
+    var recent: RecentTitle? { titles.first { $0.completed != true } }
     private var lastCatalogue: Int?
     private var verifiedName: String?
     private var launchPending = true
     private let defaults: UserDefaults
-    private static let key = "recentTitles.v1"
+    private static let key = "recentTitles.v2"
+    private static let bookmarkKey = "sceneBookmarks.v1"
     private var lastSave: RecentTitle?
     private var ignorePath: String?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        if let old = defaults.data(forKey: "recentTitles.v1"),
+           let records = try? JSONDecoder().decode([String: RecentTitle].self, from: old) {
+            if defaults.data(forKey: Self.key) == nil {
+                write(records.filter { $0.value.point.valid }.mapValues { [$0] }, key: Self.key)
+            }
+            defaults.removeObject(forKey: "recentTitles.v1")
+        }
     }
 
-    private var records: [String: RecentTitle] {
-        get {
-            guard let data = defaults.data(forKey: Self.key),
-                  let result = try? JSONDecoder().decode([String: RecentTitle].self, from: data) else { return [:] }
-            return result
-        }
-        set {
-            if newValue.isEmpty { defaults.removeObject(forKey: Self.key) }
-            else { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.key) }
-        }
+    private func read<T: Codable>(_ key: String) -> [String: [T]] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: [T]].self, from: data)) ?? [:]
+    }
+
+    private func write<T: Codable>(_ records: [String: [T]], key: String) {
+        let values = records.filter { !$0.value.isEmpty }
+        if values.isEmpty { defaults.removeObject(forKey: key) }
+        else if let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: key) }
     }
 
     func select(profile: String?) {
         let name = profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let key = name.isEmpty ? nil : Data(SHA256.hash(data: Data(name.utf8))).base64EncodedString()
         guard key != profileKey else { return }
+        save()
         profileKey = key
-        recognized = key != nil
         lastSave = nil
-        recent = nil
-        if let key, let value = records[key],
-           ResumePoint(path: value.point.path, position: value.point.position, duration: value.point.duration) != nil {
-            recent = value
-        }
+        ignorePath = nil
+        titles = []
+        bookmarks = []
+        guard let key else { return }
+        let records: [String: [RecentTitle]] = read(Self.key)
+        titles = Array((records[key] ?? []).filter { $0.point.valid }.prefix(20))
+        lastSave = titles.first
+        let scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
+        bookmarks = scenes[key]?.filter { $0.item.point.valid } ?? []
     }
 
     func clear(whileWatching path: String? = nil) {
-        records = [:]
-        recent = nil
+        defaults.removeObject(forKey: Self.key)
+        titles = []
         ignorePath = path
         lastSave = nil
         launchPending = false
     }
 
-    func record(path: String, title: String?, sample: Reading) {
-        guard let profileKey, ignorePath != path else { return }
-        if sample.state == "Ended", recent?.point.path == path {
-            recent = nil
-            lastSave = nil
-            records[profileKey] = nil
-            return
-        }
-        guard sample.playingVideo || (sample.state == "Paused" && recent?.point.path == path),
-              let point = ResumePoint(path: path, position: sample.position, duration: sample.duration),
-              point.position >= 1, let title, !title.isEmpty else { return }
-        let item = RecentTitle(name: String(title.prefix(180)), point: point)
-        let changed = recent?.point.path != path || recent?.name != item.name
-        guard recent != item else { return }
-        recent = item
-        if changed || sample.state == "Paused" || abs(point.position - (lastSave?.point.position ?? -10)) >= 5 {
-            save()
+    /// Display names are not account identifiers. At a sign-in boundary
+    /// another account could reuse a name, so retire all account-local data.
+    func signedOut() {
+        select(profile: nil)
+        verifiedName = nil
+        clear()
+        defaults.removeObject(forKey: Self.bookmarkKey)
+        let prefixes = [LanguageChoice.audioKey(""), LanguageChoice.subtitleKey("")]
+        for key in defaults.dictionaryRepresentation().keys where prefixes.contains(where: key.hasPrefix) {
+            defaults.removeObject(forKey: key)
         }
     }
 
-    func save() {
-        guard let profileKey, let recent, recent != lastSave else { return }
-        records[profileKey] = recent
-        lastSave = recent
+    func remove(_ item: RecentTitle, watching: String?) {
+        guard titles.contains(where: { $0.id == item.id }) else { return }
+        if watching == item.id { ignorePath = item.id }
+        titles.removeAll { $0.id == item.id }
+        save(force: true)
+    }
+
+    func updateBookmark(_ scene: SceneBookmark, remove: Bool = false) {
+        guard let profileKey, scene.item.point.valid else { return }
+        var updated = bookmarks
+        if let index = updated.firstIndex(where: { $0.id == scene.id }) {
+            if remove { updated.remove(at: index) } else { updated[index] = scene }
+        } else if !remove { updated.insert(scene, at: 0) }
+        bookmarks = updated
+        var scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
+        scenes[profileKey] = updated
+        write(scenes, key: Self.bookmarkKey)
+    }
+
+    func complete(_ path: String) {
+        guard let index = titles.firstIndex(where: { $0.id == path }), titles[index].completed != true else { return }
+        titles[index].completed = true
+        save(force: true)
+    }
+
+    func record(path: String, title: String?, sample: Reading, artwork: String? = nil) {
+        guard recognized, ignorePath != path else { return }
+        let previous = titles.first { $0.id == path }
+        if sample.state == "Ended" { complete(path); return }
+        guard sample.playingVideo || (sample.state == "Paused" && titles.first?.id == path),
+              let point = ResumePoint(path: path, position: sample.position, duration: sample.duration),
+              point.position >= 1, let title, !title.isEmpty else { return }
+        let item = RecentTitle(name: String(title.prefix(180)), point: point,
+                               artwork: RecentTitle.imageURL(artwork) ?? previous?.artwork)
+        guard titles.first != item else { return }
+        titles = [item] + titles.lazy.filter { $0.id != path }.prefix(19)
+        if lastSave?.id != path || lastSave?.name != item.name || sample.state == "Paused" ||
+            abs(point.position - (lastSave?.point.position ?? -10)) >= 5 { save() }
+    }
+
+    func save(force: Bool = false) {
+        guard let profileKey, force || titles.first != lastSave else { return }
+        var records: [String: [RecentTitle]] = read(Self.key)
+        records[profileKey] = titles
+        write(records, key: Self.key)
+        lastSave = titles.first
     }
 
     struct Page: Equatable {
@@ -112,11 +191,9 @@ final class WatchHistory: ObservableObject {
     }
 
     func identify(_ page: Page, in browser: Browser, mayResume: @MainActor () -> Bool) async {
-        guard page.enabled else {
+        if !page.enabled {
             if defaults.object(forKey: Self.key) != nil { clear() }
-            select(profile: nil)
             launchPending = false
-            return
         }
         guard let url = page.url else { return }
         if NetflixURL.isPlayer(url) {
@@ -133,10 +210,13 @@ final class WatchHistory: ObservableObject {
             select(profile: nil)
             launchPending = false
             verifiedName = nil
-            if url.path.lowercased().contains("/logout") { clear() }
+            if !page.loading, url.host == "www.netflix.com",
+               let last = url.pathComponents.last?.lowercased(), ["login", "logout", "signout"].contains(last) {
+                signedOut()
+            }
             return
         }
-        if lastCatalogue != page.document {
+        if page.loading || lastCatalogue != page.document {
             lastCatalogue = page.document
             select(profile: nil)
         }
@@ -168,11 +248,53 @@ final class WatchHistory: ObservableObject {
                     return
                 }
             }
+            if let key = profileKey, titles.contains(where: { $0.artwork == nil }) {
+                let names = titles.filter { $0.artwork == nil }.map { $0.name.components(separatedBy: " · ")[0] }
+                let images = try? await browser.webView.callAsyncJavaScript(
+                    Self.catalogueImages, arguments: ["names": names], in: nil, contentWorld: .defaultClient) as? [String: String]
+                guard !Task.isCancelled, browser.document == page.document, browser.url == url, key == profileKey else { return }
+                if let images { addArtwork(images) }
+            }
             // Profile pickers can change within the same catalogue URL.
             do { try await Task.sleep(for: recognized ? .seconds(4) : .seconds(1)) }
             catch { return }
         }
     }
+
+    private func addArtwork(_ images: [String: String]) {
+        guard !images.isEmpty else { return }
+        var updated = titles
+        for index in updated.indices where updated[index].artwork == nil {
+            let name = updated[index].name.components(separatedBy: " · ")[0]
+            updated[index].artwork = RecentTitle.imageURL(images[name])
+        }
+        if updated != titles {
+            titles = updated
+            save(force: true)
+        }
+    }
+
+    // Only keep unsigned Netflix image URLs for matching rendered cards.
+    // Never store the Netflix navigation link, analytics fields or cookies.
+    static let catalogueImages = #"""
+        if (location.origin !== 'https://www.netflix.com' ||
+            !/^\/(browse|search|latest|title)(\/|$)/.test(location.pathname)) return {};
+        const images = {};
+        for (const img of document.querySelectorAll('a[aria-label] img,a[href*="jbv="] img,.title-card img,[data-uia="title-card"] img,.slider-item a img')) {
+            if (!img.complete || !img.naturalWidth || !img.getClientRects().length ||
+                getComputedStyle(img).visibility !== 'visible') continue;
+            const card = img.closest('a') || img.closest('.title-card');
+            if (!card || card.closest('nav,header') || img.naturalWidth < 100) continue;
+            const title = [card?.getAttribute('aria-label'),img.alt,card?.querySelector('.fallback-text')?.innerText]
+                .map(s => s?.trim()).find(s => s && names.includes(s));
+            if (!title) continue;
+            const url = new URL(img.currentSrc || img.src,location.href);
+            if (!/^https:\/\/[\w.-]+\.nflx(?:img\.(?:net|com)|so\.net|ext\.com)\//i.test(url.href) ||
+                url.hash || url.href.length > 1200 || (url.search && !/^\?r=[a-f0-9]{1,8}$/i.test(url.search))) continue;
+            images[title] = url.origin + url.pathname;
+        }
+        return images;
+        """#
 
     static let matchesProfile = #"""
         if (location.origin !== 'https://www.netflix.com' ||

@@ -1,5 +1,43 @@
 # Netflix playback test
 
+## iNetflix 0.6.0
+
+**Netflix delivered a 3840 × 2160 Dolby Vision stream in the main window, immersive view, macOS full screen and Mini Player.** The signed local build played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display. The app retained the same WKWebView, default user agent and Netflix player across window changes.
+
+### Live measurements
+
+The following readings were taken during one continuous build 6 session after reopening a scene from Quick Actions. The final episode list interaction changes are covered separately below. Netflix reported Playing, codec dvhe.05.01, 23.976 fps, HDR support enabled and zero corrupted frames at each checkpoint. Frame counts are cumulative.
+
+| Mode | Position (s) | Stream dimensions | Video (kbps) | Frames | Dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| After opening a saved scene | 780.732 | 3840 × 2160 | 7,460 | 265 | 0 |
+| Main window with Playback Information | 789.749 | 3840 × 2160 | 7,460 | 455 | 0 |
+| Immersive, controls hidden | 798.776 | 3840 × 2160 | 7,460 | 679 | 0 |
+| Native macOS full screen | 803.195 | 3840 × 2160 | 11,388 | 811 | 0 |
+| Mini Player with Playback Information | 807.394 | 3840 × 2160 | 11,388 | 901 | 2 |
+| Main window after restoring | 810.399 | 3840 × 2160 | 17,680 | 948 | 2 |
+
+The Live panel matched Netflix at 789.749 seconds. At the Session checkpoint, the app estimated two seconds to first playback, one second from first playback to 4K, a single change from 1920 × 1080 to 3840 × 2160 and no observed rebuffers. At that point 13 of 18 playing samples had bitrate readings, all 7.46 Mbps. The bitrate increased later in the session. Trends displayed four charts with explicitly missing samples. These values depend on polling and the time Netflix diagnostics are visible. A separate earlier run took 16.5 seconds to reach 4K.
+
+The codec and resolution identify the incoming stream. The window scales it to fit. Panel brightness and HDR tone mapping were not measured. macOS full screen used Control-Command-F. Netflix’s own element full-screen window is a separate mode.
+
+### Feature checks
+
+- The app migrated the saved 0.5 episode and retained the signed-in WebKit session. Continue Watching showed episode progress, remaining time and a resume action. A test bookmark displayed Netflix artwork. The profile’s two language fields appeared after Home identified the active viewer. The automation switches, automatic full screen and finish clock defaulted to off.
+- ⌘K filtered local results and opened the library using Return. ⌘B captured a named scene at 12:57. After relaunch, searching for its name and pressing Return opened the episode. Netflix’s scrubber reported 777.661 seconds, followed by advancing 4K playback. The temporary bookmarks were deleted and the empty list verified. Earlier integration testing caught an ignored timeline click. The app now checks the resulting time and gives a manual timestamp when it cannot confirm the jump.
+- ⌘E showed all four second-season chapters, the current selection and its visible synopsis. ⇧⌘A opened Netflix’s Audio & Subtitles panel. ⇧⌘S was invoked twice. The exact selected subtitle was not independently identified in the accessibility tree.
+- During repeated testing one catalogue load stalled before presenting the personalized rows. A fresh launch and navigation back to Home restored the catalogue. A direct watch link also showed Netflix’s initial Play screen during one run. Opening the named scene from the recognized profile subsequently started playback successfully.
+
+### Final build and verification scope
+
+After the last episode navigation change, the signed app displayed the four Season 2 chapters and the native Seasons control. Selecting Season 1 showed all eight episode titles, from One Planet through Forests. The same test episode remained paused. The app uses the list’s focus state to confirm the intended option before sending Return. A direct click alone had left the previous season visible in an earlier build.
+
+During this final test the initial episode load needed a reload. Playback started at 1920 × 1080 with Dolby Vision and the finish clock appeared. The Mac control session disconnected while the title continued playing muted. After reconnecting, Netflix reported 3840 × 2160 at 17,680 kbps, dvhe.05.01, 23.976 fps and 4 dropped frames out of 7,528 with zero corrupted frames. The original audio setting and both optional display settings were restored, diagnostics closed and the paused scrubber returned to 724.113 seconds, within a tenth of a second of the starting position. Home showed the episode with 39 minutes remaining.
+
+All 112 release tests passed across the two targets. The local ad hoc signature and both property lists verified. Build 6 targets macOS 14 with SDK 27.3. Only macOS 27.3 was exercised live. Isolated tests cover opt-in skip countdowns and cancellation, end-of-episode timer precedence, language selection, season transitions, buffered and timeline seeks, profile separation, history migration, sign-out cleanup, full-screen state transitions and sanitized report output. No live account change, automatic skip, end-of-episode advance or language preference restoration was forced. The exact automatic full-screen entry and exit, idle cursor visibility, VoiceOver and the 0.6 save panel were not independently verified. The manual full-screen test is recorded above.
+
+Codex implemented and verified the library, bookmarking, automation and app integration. The episode, language and quality agents contributed the navigator, language controls, Quick Actions, immersive controls, diagnostics and focused tests. Independent review identified account-boundary cleanup, completion on postplay transitions, stale season results and seeking with a hidden timeline. The release includes the corresponding corrections.
+
 ## iNetflix 0.5.0
 
 **Verified a 3840 × 2160 Dolby Vision stream in the standard window, immersive view, macOS full screen and Mini Player.** The app played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display. The WKWebView retained the default user agent and Netflix’s own playback pipeline.

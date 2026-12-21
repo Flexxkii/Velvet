@@ -4,13 +4,14 @@ import Testing
 struct QualityHistoryTests {
     @Test func recordsPlayedQualityAndKeepsMissingSamples() {
         var history = QualityHistory()
-        history.record(Reading(["width": "1280", "height": "720"]))
-        history.record(Reading())
+        let first = Reading(["width": "1280", "height": "720"])
+        history.observe(state: "Playing", at: 0, blocked: false, reading: first)
+        history.observe(state: nil, at: 1, blocked: false, reading: Reading())
         let reading = Reading([
             "width": "1920", "height": "1080",
             "report": "Playing bitrate (a/v): 128 / 8500 (3840x1600)\nBuffering bitrate (a/v): 192 / 10000"
         ])
-        history.record(reading)
+        history.observe(state: "Playing", at: 2, blocked: false, reading: reading)
         #expect(reading.quality == "4K")
         #expect(history.samples.map(\.width) == [1280, nil, 3840])
         #expect(history.samples.map(\.videoKbps) == [nil, nil, 8500])
@@ -18,7 +19,10 @@ struct QualityHistoryTests {
 
     @Test func rollsOverAndResetsBetweenTitles() {
         var history = QualityHistory()
-        for width in 1...65 { history.record(Reading(["width": "\(width)", "height": "720"])) }
+        for width in 1...65 {
+            let sample = Reading(["width": "\(width)", "height": "720"])
+            history.observe(state: "Playing", at: Double(width), blocked: false, reading: sample)
+        }
         #expect(history.samples.count == 60)
         #expect(history.samples.first?.width == 6)
         #expect(history.samples.last?.width == 65)
@@ -150,10 +154,10 @@ struct QualityHistoryTests {
                 """
         ])
         var history = QualityHistory(startedAt: 10000)
-        history.observe(state: "Playing", at: 10002, blocked: false)
-        history.record(Reading(["width": "1280", "height": "720", "title": "private"]))
-        history.record(Reading())
-        history.record(sample)
+        let hd = Reading(["width": "1280", "height": "720", "title": "private"])
+        history.observe(state: "Playing", at: 10002, blocked: false, reading: hd)
+        history.observe(state: nil, at: 10003, blocked: false, reading: Reading())
+        history.observe(state: "Playing", at: 10004, blocked: false, reading: sample)
         let report = history.report(for: sample)
         #expect(report.contains("3840 × 2160"))
         #expect(report.contains("Dolby Vision"))
@@ -161,10 +165,94 @@ struct QualityHistoryTests {
         #expect(report.contains("Time to first playback\t2 s"))
         #expect(report.contains("Rebuffers\t0"))
         #expect(report.contains("Rebuffer time\t0 s"))
-        #expect(report.contains("1280\t—\n—\t—\n3840\t11388"))
+        #expect(report.contains("1280\t720\t—\tNo\t—\n—\t—\t—\t—\t—\n3840\t2160\t11388\tNo\t—"))
+        #expect(report.contains("1280 × 720\n3840 × 2160"))
+        #expect(report.contains("Bitrate samples\t1 of 2"))
         for excluded in ["private", "765", "1553", "1.25", "10000", "10002", "Playing bitrate"] {
             #expect(!report.lowercased().contains(excluded.lowercased()))
         }
+    }
+
+    @Test func estimatesFirstPlayed4KAndExcludesInactiveSamples() {
+        let hd = Reading(["report": "Playing bitrate (a/v): 100 / 2000 (1920x1080)"])
+        let waiting = Reading(["report": "Playing bitrate (a/v): 100 / 42000 (3840x2160)"])
+        let uhd = Reading(["report": "Playing bitrate (a/v): 100 / 8000 (3840x1600)"])
+        var history = QualityHistory(startedAt: 0)
+        history.observe(state: "Playing", at: 2, blocked: false, reading: hd)
+        history.observe(state: "Paused", at: 3, blocked: false, reading: waiting)
+        history.observe(state: "Playing", at: 12, blocked: true, reading: waiting)
+        history.observe(state: "Playing", at: 22, blocked: false, reading: hd)
+        history.observe(state: "Buffering", at: 23, blocked: false, reading: waiting)
+        #expect(history.timeTo4K == nil)
+        #expect(history.resolutionChanges == 0)
+        history.observe(state: "Playing", at: 25, blocked: false, reading: uhd)
+        history.observe(state: "Playing", at: 26, blocked: false, reading: hd)
+        history.observe(state: "Playing", at: 27, blocked: false, reading: uhd)
+        #expect(history.timeTo4K == 4)
+        #expect(history.timeToFirstPlayback == 2)
+        #expect(history.rebufferDuration == 2)
+        #expect(history.samples.map(\.rebuffering) == [false, nil, nil, false, true, false, false, false])
+        #expect(history.samples.map(\.videoKbps) == [2000, nil, nil, 2000, nil, 8000, 2000, 8000])
+        #expect(history.resolutionChanges == 3)
+        #expect(history.peakVideoKbps == 8000)
+        #expect(history.averageVideoKbps == 4400)
+        #expect(history.healthSummary.contains("1 rebuffer"))
+    }
+
+    @Test func aggregatesSurviveChartRolloverAndResetWithSession() {
+        var history = QualityHistory()
+        let first = Reading(["report": "Playing bitrate (a/v): 100 / 12000 (3840x2160)"])
+        history.observe(state: "Playing", at: 0, blocked: false, reading: first)
+        for i in 1...65 {
+            let sample = Reading(["width": "1920", "height": i.isMultiple(of: 2) ? "800" : "1080"])
+            history.observe(state: "Playing", at: Double(i), blocked: false, reading: sample)
+        }
+        #expect(history.resolutionChanges == 65)
+        #expect(history.resolutions.count == QualityHistory.capacity)
+        #expect(history.timeTo4K == 0)
+        #expect(history.peakVideoKbps == 12000)
+        #expect(history.averageVideoKbps == 12000)
+        #expect(history.report(for: Reading()).contains("Bitrate samples\t1 of 66"))
+        history = QualityHistory()
+        #expect(history.resolutionChanges == 0 && history.resolutions.isEmpty)
+        #expect(history.timeTo4K == nil && history.averageVideoKbps == nil && history.peakVideoKbps == nil)
+    }
+
+    @Test func frameTrendsRequireConsecutiveComparableSamples() {
+        var history = QualityHistory()
+        func webKit(_ dropped: Int, _ total: Int) -> Reading {
+            Reading(["droppedFrames": "\(dropped)", "totalFrames": "\(total)"])
+        }
+        let netflix = Reading(["report": "Total Frames: 1000\nTotal Dropped Frames: 10",
+                               "droppedFrames": "2", "totalFrames": "100"])
+        #expect(netflix.frames?.source == .netflix)
+        #expect(webKit(2, 1).frames == nil)
+        #expect(webKit(-1, 100).frames == nil)
+        #expect(webKit(0, 100).copyText.contains("WebKit"))
+        for (i, sample) in [
+            webKit(1, 20), webKit(1, 40), webKit(3, 60), netflix,
+            webKit(1, 80), Reading(), webKit(5, 120), webKit(0, 10),
+            webKit(5, 12), webKit(5, 12), webKit(5, 32)
+        ].enumerated() {
+            history.observe(state: "Playing", at: Double(i), blocked: false, reading: sample)
+        }
+        history.observe(state: "Paused", at: 11, blocked: false, reading: webKit(6, 48))
+        history.observe(state: "Playing", at: 12, blocked: false, reading: webKit(7, 64))
+        #expect(history.samples.map(\.droppedFrames) == [nil, 0, 2, nil, nil, nil, nil, nil, nil, nil, 0, nil, nil])
+        #expect(history.healthSummary.contains("1 of 3 measured intervals"))
+        #expect(history.report(for: Reading()).contains("—\t—\t—\tNo\t2"))
+    }
+
+    @Test func missingDiagnosticsDoNotImplyZeroDropsOrBitrate() {
+        var history = QualityHistory()
+        for i in 0...2 {
+            history.observe(state: "Playing", at: Double(i), blocked: false, reading: Reading())
+        }
+        let report = history.report(for: Reading())
+        #expect(report.contains("Average video bitrate\tUnavailable"))
+        #expect(report.contains("Resolution changes\tUnavailable"))
+        #expect(report.contains("Time to 4K\tNot observed"))
+        #expect(report.contains("Frame trend unavailable"))
     }
 
     @Test(arguments: ["nan", "inf", "-123", ""])

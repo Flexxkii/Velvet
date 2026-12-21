@@ -19,6 +19,16 @@ final class PlaybackSession: ObservableObject {
     @Published private(set) var title: String?
     @Published private(set) var retryMessage: String?
     @Published private(set) var offline = false
+    let languages = LanguageController()
+    @Published private(set) var volumePercent: Int?
+    @Published private(set) var prompt: PlaybackAutomation.Prompt?
+    private var automation = PlaybackAutomation()
+
+    func cancelSkip() {
+        automation.cancel()
+        prompt = nil
+    }
+
     private var recovery = PlaybackRecovery()
     private var budget = RetryBudget()
     private var lastPoint: ResumePoint?
@@ -30,6 +40,7 @@ final class PlaybackSession: ObservableObject {
     private var current: Monitor?
     private var pauseOnStart = false
     private var starting = true
+    private var postplay: (path: String, profile: String, time: TimeInterval)?
 
     private var limit: Int {
         let defaults = UserDefaults.standard
@@ -90,6 +101,14 @@ final class PlaybackSession: ObservableObject {
                 interruptedPath = nil
                 reconnecting = false
             }
+            // Netflix can move straight from the postplay card to the next
+            // video without an Ended event. Require the watch path to change.
+            if let postplay, let path = request.path, path != postplay.path,
+               postplay.profile == recent.profileKey, request.remember,
+               ProcessInfo.processInfo.systemUptime - postplay.time < 8 {
+                recent.complete(postplay.path)
+            }
+            postplay = nil
             budget.navigate(to: request.path)
             recent.save()
             clear()
@@ -122,24 +141,44 @@ final class PlaybackSession: ObservableObject {
                     pauseOnStart = false
                     starting = false
                 }
-                if let name = sample.title, name != title { title = name }
+                if let name = sample.title, name != title, title?.hasPrefix(name + " · ") != true { title = name }
+                let volume = data["volume"].flatMap(Int.init)
+                if volumePercent != volume { volumePercent = volume }
                 if reading != sample { reading = sample }
                 var metrics = history
-                if request.details { metrics.record(sample) }
                 let pending = data["startupPending"] != nil
                 metrics.observe(state: pending && sample.state == "Paused" ? nil : data["state"],
-                                at: ProcessInfo.processInfo.systemUptime, blocked: blocked)
+                                at: ProcessInfo.processInfo.systemUptime, blocked: blocked, reading: sample)
                 if metrics != history { history = metrics }
                 let armed = sample.playingVideo || sample.state == "Buffering" || data["seeking"] != nil
                 system.setPlaying(sample.playingVideo && !blocked, monitorAudio: armed)
                 timer.observe(path: path, state: data["state"], position: sample.position, duration: sample.duration)
-                if !blocked, !browser.loading, !browser.applyingPosition(to: sample) {
+                if pending && starting && !blocked && !pauseOnStart && !system.isLocked && !browser.loading &&
+                    browser.sheet == nil && controls.window?.isKeyWindow == true {
+                    browser.startRequestedTitleIfPaused(sample)
+                }
+                let ready = !blocked && !browser.loading && !browser.applyingPosition(to: sample)
+                let canAct = ready && sample.playingVideo && browser.sheet == nil && !system.isLocked &&
+                    browser.canShowInfo && !controls.showingInfo && !controls.miniPlayer && !offline
+                if canAct { languages.restoreIfNeeded(browser: browser, profileKey: recent.profileKey) }
+                if data["cue"] == PlayerCue.next.rawValue, sample.playingVideo, let profile = recent.profileKey {
+                    postplay = (path, profile, ProcessInfo.processInfo.systemUptime)
+                } else if sample.playingVideo && !browser.loading { postplay = nil }
+                if let cue = automation.observe(data["cue"].flatMap(PlayerCue.init), at: ProcessInfo.processInfo.systemUptime,
+                                                allowed: canAct && controls.window?.isKeyWindow == true && retryMessage == nil,
+                                                endsWithEpisode: timer.endsWithEpisode) {
+                    browser.webView.callAsyncJavaScript(PlayerCue.confirm, arguments: [
+                        "expectedPath": path, "kind": cue.rawValue
+                    ], in: nil, in: .defaultClient, completionHandler: nil)
+                }
+                if prompt != automation.prompt { prompt = automation.prompt }
+                if ready {
                     if let point = ResumePoint(path: path, position: sample.position, duration: sample.duration),
                        sample.playingVideo || sample.state == "Paused" {
                         lastPoint = point
                     }
                     if request.remember && (!starting || sample.state == "Ended") {
-                        recent.record(path: path, title: title, sample: sample)
+                        recent.record(path: path, title: title, sample: sample, artwork: data["artwork"])
                     }
                 }
 
@@ -194,6 +233,10 @@ final class PlaybackSession: ObservableObject {
 
     func clear() {
         current = nil
+        languages.reset()
+        automation = PlaybackAutomation()
+        prompt = nil
+        volumePercent = nil
         starting = true
         pauseOnStart = false
         mediaErrorDismissed = false

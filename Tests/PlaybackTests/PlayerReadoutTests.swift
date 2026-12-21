@@ -267,3 +267,103 @@ extension PlayerReadoutTests {
         #expect(keys as? [String] == ["ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight"])
     }
 }
+
+extension PlayerReadoutTests {
+    @Test(.timeLimit(.minutes(1))) func sceneSeeksVerifyThePlayerAndBuffer() async throws {
+        let view = try await fixture("<video></video>", on: "/watch/123")
+        _ = try await view.evaluateJavaScript("""
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {
+                videoWidth:{value:1920}, videoHeight:{value:1080}, duration:{value:500},
+                currentTime:{value:10, writable:true}, buffered:{value:{length:1,start:()=>0,end:()=>100}}
+            });
+            true
+            """, in: nil, contentWorld: .defaultClient)
+        func jump(_ seconds: Int, path: String = "/watch/123", duration: Int = 500) async throws -> Bool {
+            let result = try await view.callAsyncJavaScript(PlayerReadout.sceneSeek,
+                arguments: ["seconds": seconds, "length": duration, "expectedPath": path],
+                in: nil, contentWorld: .defaultClient)
+            return result as? Bool == true
+        }
+        #expect(try await !jump(15, path: "/watch/124"))
+        #expect(try await !jump(20, duration: 200))
+        #expect(try await !jump(110))
+        #expect(try await jump(2))
+        let position = try await view.evaluateJavaScript("v.currentTime", in: nil, contentWorld: .defaultClient)
+        #expect(position as? Int == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: PlayerCue.allCases)
+    func cuesRevalidateVisibilityAndIgnoreOrdinaryNext(_ cue: PlayerCue) async throws {
+        let id = switch cue {
+        case .intro: "player-skip-intro"
+        case .recap: "player-skip-recap"
+        case .next: "next-episode-seamless-button"
+        }
+        let view = try await fixture("""
+            <video></video>
+            <button data-uia="control-next">Next Episode</button>
+            <button id="special" data-uia="\(id)">Action</button>
+            """, on: "/watch/123")
+        func evaluate(_ script: String) async throws -> Any? {
+            try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+        }
+        _ = try await evaluate("""
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {videoWidth:{value:3840}, videoHeight:{value:2160},
+                paused:{value:false}, readyState:{value:3}});
+            Object.defineProperty(document,'hidden',{value:false});
+            const special = document.querySelector('#special');
+            let clicks = 0;
+            special.onclick = () => clicks++;
+            true
+            """)
+        func confirm(_ path: String) async throws -> Bool {
+            let result = try await view.callAsyncJavaScript(PlayerCue.confirm, arguments: [
+                "kind": cue.rawValue, "expectedPath": path
+            ], in: nil, contentWorld: .defaultClient)
+            return result as? Bool == true
+        }
+        let read = PlayerReadout.script(includeDiagnostics: false, includeSession: true)
+        let result = try await evaluate(read) as? [String: String]
+        #expect(result?["cue"] == cue.rawValue)
+        #expect(result?["width"] == "3840" && result?["report"] == nil)
+        #expect(try await !confirm("/watch/456"))
+        #expect(try await confirm("/watch/123"))
+        _ = try await evaluate("special.disabled = true")
+        #expect(try await !confirm("/watch/123"))
+        let hidden = try await evaluate("special.disabled = false; special.hidden = true; " + read) as? [String: String]
+        #expect(hidden?["cue"] == nil)
+        #expect(try await !confirm("/watch/123"))
+        #expect(try await evaluate("clicks") as? Int == 1)
+    }
+}
+
+extension PlayerReadoutTests {
+    @Test(.timeLimit(.minutes(1))) func sceneRevealsTimelineForUnbufferedJump() async throws {
+        let view = try await fixture("""
+            <style nonce="fixture">div { height: 20px; width: 650px }</style>
+            <video></video><div role="slider" aria-label="Seek time scrubber" hidden></div>
+            """, on: "/watch/123")
+        _ = try await view.evaluateJavaScript("""
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {videoWidth:{value:1920},videoHeight:{value:1080},duration:{value:500}});
+            const timeline = document.querySelector('[role=slider]');
+            document.addEventListener('keydown', e => {
+                if (e.key === 'Tab') setTimeout(() => {timeline.hidden=false},40);
+            });
+            let selected;
+            timeline.addEventListener('mouseup', e => {
+                const b = timeline.getBoundingClientRect();
+                selected = (e.clientX - b.left) / b.width * 500;
+            });
+            true
+            """, in: nil, contentWorld: .defaultClient)
+        let result = try await view.callAsyncJavaScript(PlayerReadout.sceneSeek,
+            arguments: ["seconds": 300, "length": 500, "expectedPath": "/watch/123"],
+            in: nil, contentWorld: .defaultClient)
+        #expect(result as? Bool == true)
+        let target = try await view.evaluateJavaScript("selected", in: nil, contentWorld: .defaultClient)
+        #expect(target as? Int == 300)
+    }
+}
