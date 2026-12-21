@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Flexxkii/Velvet/actions/workflows/macos.yml"><img src="https://github.com/Flexxkii/Velvet/actions/workflows/macos.yml/badge.svg?branch=main" alt="macOS build and tests"></a>
-  <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-6.2%2B-e64a35?logo=swift&amp;logoColor=white" alt="Swift 6.2 or later"></a>
+  <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-6.4-e64a35?logo=swift&amp;logoColor=white" alt="Swift 6.4"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b42146" alt="MIT license"></a>
 </p>
 
@@ -21,15 +21,14 @@ SwiftUI and AppKit power the Mac interface. Netflix handles sign-in, profiles, t
 
 <p align="center">
   <img src="docs/images/welcome.png" width="43%" alt="Velvet’s welcome panel with Home, local search and browsing during playback">
-  &nbsp;
-  <img src="docs/images/playback.png" width="53%" alt="Playback Information showing the measured 3840 × 2160 Dolby Vision stream at 17.68 Mbps">
+  &nbsp;<img src="docs/images/playback.png" width="53%" alt="Playback Information showing the measured 3840 × 2160 Dolby Vision stream at 17.68 Mbps">
 </p>
 
 <p align="center"><sub>Native SwiftUI previews. Playback Information uses readings from the <a href="PLAYBACK.md#packaged-release">Cinema Mode test</a>.</sub></p>
 
 ## Build and run
 
-You’ll need **macOS 14 or later** and Xcode with **Swift 6.2 or later**. Velvet has no third-party package dependencies. Watching requires an active Netflix membership.
+Velvet runs on **macOS 14 or later**. To build it, use **Xcode 27 with Swift 6.4**. There are no third-party package dependencies. Watching requires an active Netflix membership.
 
 ```sh
 git clone https://github.com/Flexxkii/Velvet.git
