@@ -41,6 +41,8 @@ Fork the repository, make a focused change on a branch and open a pull request a
 
 ## Package a local build
 
-After `./build.sh`, run `./package.sh` to create a versioned DMG and ZIP in `build/`. The script mounts the DMG read-only, extracts the ZIP, verifies each signature, compares both copies with the app and prints SHA-256 checksums. The local signature is ad hoc. These builds are unnotarized.
+Packaging requires Python 3.11 or later with `venv`, librsvg and the macOS command line tools. After `./build.sh`, run `./package.sh` to create a versioned DMG and ZIP in `build/`. The script installs [pinned packages](Packaging/requirements.txt) from PyPI into a temporary virtual environment and checks their hashes.
+
+Edit [Background.svg](Packaging/Background.svg) for the installer artwork and [dmg.py](Packaging/dmg.py) for the Finder layout. Packaging combines standard and Retina artwork, mounts the DMG read-only and checks the icon positions, background and Applications link. It also extracts the ZIP, verifies both app signatures, compares both copies with the original and prints SHA-256 checksums. The local signature is ad hoc. These builds are unnotarized.
 
 To regenerate [AppIcon.icns](Packaging/AppIcon.icns) from [AppIcon.svg](Packaging/AppIcon.svg), install librsvg and run `./Packaging/icon.sh` on macOS.

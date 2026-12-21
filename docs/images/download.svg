@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="56" viewBox="0 0 270 56" role="img" aria-labelledby="label">
+  <title id="label">Download Velvet for macOS</title>
+  <defs>
+    <linearGradient id="red" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#f42c39"/>
+      <stop offset=".7" stop-color="#d90d35"/>
+      <stop offset="1" stop-color="#c30738"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="269" height="55" rx="15" fill="url(#red)" stroke="#b11130"/>
+  <rect x="1.5" y="1.5" width="267" height="53" rx="14" fill="none" stroke="#fff" stroke-opacity=".16"/>
+  <g fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M37 16v16m-7-7 7 7 7-7M26 33v3a3 3 0 0 0 3 3h16a3 3 0 0 0 3-3v-3"/>
+  </g>
+  <text x="155" y="34" fill="white" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="650" letter-spacing="-.35">Download for macOS</text>
+</svg>
