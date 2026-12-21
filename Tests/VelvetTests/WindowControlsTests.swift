@@ -46,6 +46,39 @@ struct WindowControlsTests {
         #expect(WindowControls(defaults: defaults).columns == .detailOnly)
     }
 
+    @Test func fullScreenButtonsFollowTheWindowTransition() throws {
+        _ = NSApplication.shared
+        let suite = "ToolbarTests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.toolbar = NSToolbar()
+        let controls = WindowControls(defaults: defaults)
+        controls.attach(window)
+        let center = NotificationCenter.default
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        for _ in 0..<2 {
+            center.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+            center.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+            #expect(window.titlebarAccessoryViewControllers.count == 1)
+            let stack = try #require(window.titlebarAccessoryViewControllers.first?.view as? NSStackView)
+            let buttons = stack.arrangedSubviews.compactMap { $0 as? NSButton }
+            try #require(buttons.count == 3)
+            #expect(buttons.allSatisfy { !$0.isHidden })
+            #expect(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
+            #expect(!buttons[1].isEnabled)
+            #expect(buttons[2].target === window && buttons[2].action == #selector(NSWindow.toggleFullScreen(_:)))
+            for type in types { #expect(window.standardWindowButton(type)?.isHidden == true) }
+
+            center.post(name: NSWindow.willExitFullScreenNotification, object: window)
+            center.post(name: NSWindow.didExitFullScreenNotification, object: window)
+            #expect(window.titlebarAccessoryViewControllers.isEmpty)
+            for type in types { #expect(window.standardWindowButton(type)?.isHidden == false) }
+        }
+    }
+
     @Test func separateGeometryAndSidebarRestoration() throws {
         _ = NSApplication.shared
         let suite = "WindowTests-\(UUID())"

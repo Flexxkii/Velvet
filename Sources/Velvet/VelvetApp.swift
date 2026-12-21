@@ -502,10 +502,6 @@ private struct CinemaWindow: View {
                 }
                 Toggle("Keep on Top", systemImage: controls.floating ? "pin.fill" : "pin", isOn: $controls.floating)
                     .help(controls.floating ? "Return to normal window level" : "Keep on top (⇧⌘T)")
-                Button("Toggle Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    controls.toggleFullScreen()
-                }
-                .help("Toggle full screen")
             }
         }
     }
