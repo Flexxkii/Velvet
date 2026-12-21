@@ -35,7 +35,7 @@ final class PlaybackSession: ObservableObject {
         postplay = nil
         queue = QueuePlayback()
         nextOffer = nil
-        if active { media.clear() }
+        if active { pendingSeason = nil; media.clear() }
     }
     @Published private(set) var volumePercent: Int?
     @Published private(set) var prompt: PlaybackAutomation.Prompt?
@@ -53,6 +53,7 @@ final class PlaybackSession: ObservableObject {
     @Published private(set) var nextOffer: QueuePlayback.Offer?
     private var queue = QueuePlayback()
     private var playbackProfile: String?
+    private var pendingSeason: SeasonProgress?
     private var awaitingPlayback = true
 
     func cancelQueue() {
@@ -222,6 +223,13 @@ final class PlaybackSession: ObservableObject {
                 if sample.playingVideo && !blocked && !browser.loading &&
                     !browser.transportPaused && !system.isLocked && playbackProfile == recent.profileKey {
                     browser.consumeEpisode(path: path, history: recent)
+                    if let item = browser.cataloguePlayback {
+                        browser.cataloguePlayback = nil
+                        if item.path == path && item.profile == recent.profileKey && ContinuousClock.now < item.expires {
+                            recent.beginPlayback(item.id)
+                            if !recent.privateViewing { pendingSeason = item.season }
+                        }
+                    }
                     if awaitingPlayback {
                         recent.beginPlayback(path)
                         awaitingPlayback = false
@@ -235,6 +243,9 @@ final class PlaybackSession: ObservableObject {
                 let canAct = ready && sample.playingVideo && browser.sheet == nil && !system.isLocked &&
                     browser.canShowInfo && !controls.showingInfo && !controls.miniPlayer && !offline
                 if canAct { languages.restoreIfNeeded(browser: browser, profileKey: recent.profileKey, title: title) }
+                languages.observeCaptions(browser: browser, profileKey: recent.profileKey, title: title,
+                    muted: data["muted"].map { $0 == "1" },
+                    blocked: !ready || offline || system.isLocked || browser.sheet != nil, replaying: replay.isActive)
                 if data["cue"] == PlayerCue.next.rawValue, sample.playingVideo, let profile = recent.profileKey {
                     postplay = (path, profile, ProcessInfo.processInfo.systemUptime)
                 } else if sample.playingVideo && !browser.loading { postplay = nil }
@@ -258,21 +269,31 @@ final class PlaybackSession: ObservableObject {
                     }
                     if request.remember && (!starting || sample.state == "Ended") {
                         recent.record(path: path, title: title, sample: sample, artwork: data["artwork"])
+                        if let pendingSeason, recent.titles.first?.id == path, !recent.privateViewing {
+                            recent.rememberSeason(pendingSeason, path: path)
+                            self.pendingSeason = nil
+                        }
                     }
                 }
 
-                let allowed = !blocked && browser.canShowInfo && !browser.loading && !offline && !pauseOnStart
+                let allowed = !blocked && browser.canShowInfo && !browser.loading && !offline && !pauseOnStart && !browser.transportPaused
                 recovery.observe(state: allowed ? data["state"] : nil, position: sample.position,
-                                 startupPending: allowed && pending)
+                                 startupPending: allowed && pending, unknownLayout: allowed && sample.unknownLayout,
+                                 emptyPlayer: allowed && result != nil && data["state"] == nil)
                 let failed = data["mediaError"] != nil && !mediaErrorDismissed && browser.canShowInfo
                 let reason = failed ? "The video couldn’t load" :
-                    starting ? "Playback hasn’t started" : "Playback has stopped advancing"
+                    recovery.guidance ?? (starting ? "Playback hasn’t started" : "Playback has stopped advancing")
                 updateRetry(stalled: recovery.shouldOfferRetry || failed, reason: reason,
-                               automatic: allowed && browser.sheet == nil && !system.isLocked && controls.window?.isKeyWindow == true, browser: browser)
+                               automatic: allowed && recovery.permitsAutomaticRetry && browser.sheet == nil && !system.isLocked && controls.window?.isKeyWindow == true, browser: browser)
 
                 if request.nowPlaying, !recent.privateViewing, !resolving, let state = data["state"] {
                     media.update(title: title ?? "Netflix", position: sample.position, duration: sample.duration,
-                                 rate: sample.rate, state: state) { [weak browser] action in
+                                 rate: sample.rate, state: state,
+                                 artwork: artwork ?? recent.titles.first(where: { $0.id == path })?.artwork,
+                                 seek: { [weak browser] seconds, duration in
+                        guard let browser, browser.url?.path == path, browser.document == request.document else { return }
+                        browser.seek(to: seconds, duration: duration)
+                    }) { [weak browser] action in
                         guard let browser, browser.url?.path == path, browser.document == request.document else { return }
                         browser.transport(action)
                     }
@@ -295,6 +316,15 @@ final class PlaybackSession: ObservableObject {
             return
         }
         if message != retryMessage { retryMessage = message }
+    }
+
+    var shouldOfferPlay: Bool { recovery.shouldOfferPlay && reading.state == "Paused" }
+
+    func recoverPlayer(_ browser: Browser) {
+        guard shouldOfferPlay else { retry(browser); return }
+        guard browser.canShowInfo && !browser.loading && !system.isLocked && !offline else { return }
+        dismissRetry()
+        browser.transport(.play)
     }
 
     func retry(_ browser: Browser) {
@@ -331,6 +361,7 @@ final class PlaybackSession: ObservableObject {
         playerBlocked = false
         lastPlayerResponse = nil
         playbackProfile = nil
+        pendingSeason = nil
         awaitingPlayback = true
         queue = QueuePlayback()
         nextOffer = nil
@@ -341,12 +372,13 @@ struct RetryNotice: View {
     let message: String
     let retry: () -> Void
     let dismiss: () -> Void
+    var offerPlay = false
 
     var body: some View {
         HStack(spacing: 12) {
             Label(message, systemImage: "exclamationmark.circle")
                 .font(.headline).fixedSize(horizontal: false, vertical: true)
-            Button("Retry", action: retry).buttonStyle(.borderedProminent)
+            Button(offerPlay ? "Play" : "Retry", action: retry).buttonStyle(.borderedProminent)
             Button("Dismiss", systemImage: "xmark", action: dismiss)
                 .labelStyle(.iconOnly).buttonStyle(.plain)
         }

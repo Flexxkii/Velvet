@@ -35,7 +35,9 @@ extension WatchHistory {
     var folders: [String] { Set(bookmarks.compactMap(\.folder).filter { !$0.isEmpty }).sorted() }
 
     func play(_ item: SavedTitle, in browser: Browser) {
-        if item.episode != nil {
+        if item.catalogue {
+            browser.preview(item, history: self, play: true)
+        } else if item.episode != nil {
             browser.openEpisode(item, history: self)
         } else if let latest = titles.first(where: { $0.id == item.id }) { browser.resume(latest) }
         else { browser.play(item) }
@@ -50,6 +52,7 @@ private struct Entry: Identifiable {
     var name: String { scene?.name ?? progress?.name ?? title.name }
     var detail: String {
         if let scene { return "\(scene.item.point.timestamp) · \(title.name)" }
+        if let progress, let season = progress.seasonInfo { return season.summary + " · " + progress.remaining }
         return progress?.remaining ?? "Play on Netflix"
     }
     var remaining: Double { progress.map { $0.point.duration - $0.point.position } ?? .infinity }
@@ -98,6 +101,7 @@ struct Library: View {
     @State private var query = ""
     @State private var folder = ""
     @State private var sort = Sort.saved
+    @AppStorage("hideCompleted") private var hideCompleted = false
     @AppStorage("libraryList") private var list = false
     @AppStorage("rememberTitles") private var remember = true
     @AppStorage("playQueue") private var autoPlay = false
@@ -114,7 +118,7 @@ struct Library: View {
         let items: [Entry]
         switch section {
         case .recent, .watching:
-            items = (section == .recent ? history.titles : history.unfinished).map {
+            items = (section == .recent ? history.titles.filter { !hideCompleted || $0.completed != true } : history.unfinished).map {
                 Entry(title: SavedTitle($0), progress: $0)
             }
         case .bookmarks:
@@ -162,7 +166,9 @@ struct Library: View {
             HStack(spacing: 12) {
                 Text(collection?.name ?? section.rawValue).font(.largeTitle.bold()).lineLimit(1)
                 Spacer()
-                if section == .queue {
+                if section == .recent {
+                    Toggle("Hide completed", isOn: $hideCompleted).toggleStyle(.switch).controlSize(.small)
+                } else if section == .queue {
                     Toggle("Autoplay", isOn: $autoPlay).toggleStyle(.switch).controlSize(.small)
                         .help("Play the next queued title automatically when playback ends")
                     Button("Add Link…", systemImage: "plus") { browser.sheet = .addQueue }.disabled(!history.recognized)
@@ -326,6 +332,11 @@ struct Library: View {
             Button("Edit Bookmark…", systemImage: "pencil") { editing = scene }
             Button("Delete Bookmark", role: .destructive) { history.updateBookmark(scene, remove: true) }
         } else if section == .watching || section == .recent, let title = entry.progress {
+            if title.completed != true {
+                Button(title.hiddenFromResume == true ? "Show in Continue Watching" : "Remove from Continue Watching") {
+                    history.hideFromResume(title, hidden: title.hiddenFromResume != true)
+                }
+            }
             Button("Remove from Local History", role: .destructive) {
                 history.remove(title, watching: browser.requestedPath)
             }

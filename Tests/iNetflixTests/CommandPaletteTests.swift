@@ -36,4 +36,21 @@ struct CommandPaletteTests {
         #expect(QuickAction.selection(in: rows, current: rows.last?.id, step: 1)?.id == rows.first?.id)
         #expect(QuickAction.selection(in: [bookmark], current: nil) == nil)
     }
+
+    @Test func paletteReflectsCustomKeysAndCinemaState() {
+        var shortcuts = PlaybackShortcuts()
+        shortcuts.assign(.init("d", option: true), to: .replay)
+        shortcuts.assign(.init("j"), to: .cinema)
+        func actions(cinema: Bool) -> [QuickAction] {
+            QuickAction.results(query: "", titles: [], bookmarks: [], player: true, recognized: true,
+                                mini: false, fullScreen: cinema, shortcuts: shortcuts, cinema: cinema)
+        }
+        let normal = actions(cinema: false)
+        #expect(normal.first { $0.id == .replay }?.shortcut == "⌥⇧⌘D")
+        #expect(normal.first { $0.id == .cinema }?.shortcut == "⇧⌘J")
+        #expect(normal.first { $0.id == .mini }?.shortcut == "⇧⌘M")
+        let cinema = actions(cinema: true)
+        #expect(cinema.first { $0.id == .cinema }?.name == "Exit Cinema Mode")
+        #expect(!cinema.contains { $0.id == .mini })
+    }
 }

@@ -19,8 +19,48 @@ struct PlaybackRecoveryTests {
         monitor.sample(0, nil, pending: true)
         monitor.sample(24, "Paused", 0, pending: true)
         monitor.sample(25, "Paused", 0, pending: true, expectRetry: true)
+        #expect(monitor.recovery.shouldOfferPlay)
+        #expect(!monitor.recovery.permitsAutomaticRetry)
         monitor.sample(26, "Playing", 0)
+        #expect(!monitor.recovery.shouldOfferPlay)
         monitor.sample(27, "Playing", 1)
+    }
+
+    @Test func pausedAtZeroWithControlsOffersPlayOnceUntilDismissed() {
+        var monitor = Monitor()
+        monitor.sample(0, "Paused", 0)
+        monitor.sample(25, "Paused", 0, expectRetry: true)
+        #expect(monitor.recovery.shouldOfferPlay)
+        monitor.recovery.dismiss()
+        monitor.sample(60, "Paused", 0)
+        #expect(!monitor.recovery.shouldOfferPlay)
+    }
+
+    @Test func missingVideoAndUnfamiliarControlsRequireManualAction() {
+        let start = ContinuousClock.now
+        var recovery = PlaybackRecovery()
+        for second in [0, 25] {
+            recovery.observe(state: nil, position: nil, startupPending: false,
+                             emptyPlayer: true, now: start + .seconds(second))
+        }
+        #expect(recovery.shouldOfferRetry && !recovery.shouldOfferPlay)
+        #expect(!recovery.permitsAutomaticRetry)
+        for second in [26, 51] {
+            recovery.observe(state: nil, position: nil, startupPending: true, unknownLayout: true,
+                             emptyPlayer: true, now: start + .seconds(second))
+        }
+        #expect(recovery.guidance?.contains("layout") == true)
+        #expect(!recovery.permitsAutomaticRetry)
+        recovery.observe(state: "Playing", position: 100, startupPending: false, now: start + .seconds(52))
+        #expect(recovery.guidance == nil)
+        recovery.observe(state: "Buffering", position: 100, startupPending: false, now: start + .seconds(70))
+        #expect(recovery.shouldOfferRetry && recovery.permitsAutomaticRetry)
+        recovery.observe(state: "Ended", position: 105, startupPending: false, now: start + .seconds(71))
+        for second in [72, 120] {
+            recovery.observe(state: nil, position: nil, startupPending: true, unknownLayout: true,
+                             emptyPlayer: true, now: start + .seconds(second))
+        }
+        #expect(!recovery.shouldOfferRetry)
     }
 
     @Test func startupRequiresUninterruptedWaiting() {

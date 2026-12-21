@@ -26,6 +26,11 @@ private func megabits(_ kbps: Double) -> String {
     (kbps / 1000).formatted(.number.precision(.fractionLength(0...3))) + " Mbps"
 }
 
+private func seconds(_ duration: TimeInterval) -> String {
+    if duration > 0 && duration < 0.1 { return "<0.1 s" }
+    return duration.formatted(.number.precision(.fractionLength(0...1))) + " s"
+}
+
 struct Reading: Equatable {
     let stats: PlaybackStats?
     let frames: FrameCounts?
@@ -34,6 +39,8 @@ struct Reading: Equatable {
     let state: String?
     let playingVideo: Bool
     let seeking: Bool
+    let seekSequence: UInt64?
+    let unknownLayout: Bool
     let title: String?
     let position: Double?
     let duration: Double?
@@ -56,6 +63,8 @@ struct Reading: Equatable {
         }
         playingVideo = data["state"] == "Playing"
         seeking = data["seeking"] != nil
+        seekSequence = data["seekSequence"].flatMap(UInt64.init)
+        unknownLayout = data["unknownLayout"] == "1"
         let label = data["title"]?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
         title = label.isEmpty ? nil : label
 
@@ -107,6 +116,14 @@ struct Reading: Equatable {
         return codec
     }
 
+    var evidence: [(name: String, value: String)] {
+        [
+            ("4K resolution", resolution == nil ? "Unknown" : is4K ? "Confirmed" : "Below 4K"),
+            ("HDR support", stats?.hdrSupported.map { $0 ? "Supported" : "Unsupported" } ?? "Unknown"),
+            ("Dolby Vision", knownCodec == nil ? "Unknown" : stats?.isDolbyVision == true ? "Confirmed" : "Other codec")
+        ]
+    }
+
     // The panel, Copy and Export use typed fields. Never include the raw report,
     // title, timeline, arbitrary codec strings or other page metadata.
     var measurements: [(name: String, value: String)] {
@@ -118,7 +135,7 @@ struct Reading: Equatable {
         if let kbps = stats?.videoKbps { rows.append(("Video bitrate", megabits(Double(kbps)))) }
         if let fps = stats?.frameRate { rows.append(("Frame rate", "\(fps.formatted()) fps")) }
         if let frames { rows.append(("Dropped frames (\(frames.source.rawValue))", frames.summary)) }
-        if let hdr = stats?.hdrSupported { rows.append(("HDR support", hdr ? "Enabled" : "Disabled")) }
+        if let hdr = stats?.hdrSupported { rows.append(("HDR support", hdr ? "Supported" : "Unsupported")) }
         if let audio = stats?.audioCodec,
            audio.lowercased().wholeMatch(of: /(?:mp4a(?:\.[0-9a-f]{2}(?:\.[0-9]{1,2})?)?|ec-3|ac-3|ac-4|opus|flac|aac|eac3|vorbis)/) != nil {
             rows.append(("Audio codec", audio + (stats?.audioChannels.map { " · \($0) ch" } ?? "")))
@@ -151,6 +168,8 @@ struct QualityHistory: Equatable {
         let stability: Int?
         let peakWidth: Int?
         let confirmedDolbyVision: Bool
+        let fourK: QualityDiagnostics.Share
+        let dolby: QualityDiagnostics.Share
         let averageKbps: Double?
         let peakKbps: Int?
         let timeTo4K: TimeInterval?
@@ -161,6 +180,12 @@ struct QualityHistory: Equatable {
                 ("Stability", stability.map { "\($0)/100" } ?? "—"),
                 ("Peak width", peakWidth.map { "\($0.formatted()) px" } ?? "—"),
                 ("Confirmed format", confirmedDolbyVision ? "Dolby Vision" : "—"),
+                ("4K share", fourK.percent),
+                ("Resolution measured", seconds(fourK.measured)),
+                ("Resolution unknown", seconds(fourK.unknown)),
+                ("Dolby Vision share", dolby.percent),
+                ("Codec measured", seconds(dolby.measured)),
+                ("Codec unknown", seconds(dolby.unknown)),
                 ("Time to 4K", timeTo4K.map { $0.formatted(.number.precision(.fractionLength(0...1))) + " s" } ?? "—"),
                 ("Avg. bitrate", averageKbps.map(megabits) ?? "—"),
                 ("Peak bitrate", peakKbps.map { megabits(Double($0)) } ?? "—"),
@@ -207,6 +232,7 @@ struct QualityHistory: Equatable {
 
     var summary: Summary {
         Summary(stability: stability.score, peakWidth: peakWidth, confirmedDolbyVision: confirmedDolbyVision,
+                fourK: diagnostics.fourK, dolby: diagnostics.dolby,
                 averageKbps: averageVideoKbps, peakKbps: peakVideoKbps, timeTo4K: timeTo4K, rebuffers: rebufferCount)
     }
 
@@ -232,7 +258,17 @@ struct QualityHistory: Equatable {
         case .inactive: break
         }
 
-        if blocked || reading?.seeking == true || state == "Paused" || state == "Ended" || state == "Stopped" {
+        // A seek can finish between polls and still leave a buffering sample.
+        // Classify that interval before recording a rebuffer or stability check.
+        let continuous = reading != nil && timeline.last?.time == previous && now - previous <= 2.5
+        let result = reading.map {
+            diagnostics.observe($0, window: window, playing: state == "Playing" && !blocked && !$0.seeking,
+                                interval: continuous ? now - previous : nil)
+        }
+        let comparable = continuous && result?.seek != true
+        if !comparable { dropMonitor = QualityDropMonitor() }
+        if blocked || reading?.seeking == true || state == "Paused" || state == "Ended" || state == "Stopped" ||
+            (state == "Buffering" && result?.seek == true) {
             phase = .inactive
         } else if state == "Playing" {
             if timeToFirstPlayback == nil { timeToFirstPlayback = startupDuration }
@@ -247,15 +283,8 @@ struct QualityHistory: Equatable {
         } else {
             phase = .inactive
         }
-        // Never bridge a missing poll or a long gap with a frame delta or
-        // a sustained-drop timer. The sampler normally runs once per second.
-        let continuous = reading != nil && timeline.last?.time == previous && now - previous <= 2.5
-        if !continuous { dropMonitor = QualityDropMonitor() }
         if let reading {
-            let result = diagnostics.observe(reading, window: window, playing: phase == .playing,
-                                             interval: continuous ? now - previous : nil)
-            if result.seek { dropMonitor = QualityDropMonitor() }
-            record(reading, at: now, previous: continuous && !result.seek ? timeline.last : nil, dropped: result.drops)
+            record(reading, at: now, previous: comparable ? timeline.last : nil, dropped: result?.drops)
         }
     }
 
@@ -306,18 +335,21 @@ struct QualityHistory: Equatable {
 
     var timingMeasurements: [(name: String, value: String)] {
         guard let timeToFirstPlayback else { return [] }
-        func seconds(_ duration: TimeInterval) -> String {
-            duration.formatted(.number.precision(.fractionLength(0...1))) + " s"
-        }
         var rows = [
             ("Time to first playback", seconds(timeToFirstPlayback)),
             ("Time to 4K", timeTo4K.map(seconds) ?? "Not observed"),
-            ("Time in 4K", diagnostics.fourKSeconds.map(seconds) ?? "Unavailable")
+            ("Time in 4K", diagnostics.fourKSeconds.map(seconds) ?? "Unavailable"),
+            ("4K share", diagnostics.fourK.percent),
+            ("Resolution measured", seconds(diagnostics.fourK.measured)),
+            ("Resolution unknown", seconds(diagnostics.fourK.unknown))
         ]
         if confirmedDolbyVision || diagnostics.dolbySeconds != nil {
             rows.append(("Confirmed Dolby Vision time", diagnostics.dolbySeconds.map(seconds) ?? "Unavailable"))
+            rows.append(("Dolby Vision share", diagnostics.dolby.percent))
         }
         rows += [
+            ("Codec measured", seconds(diagnostics.dolby.measured)),
+            ("Codec unknown", seconds(diagnostics.dolby.unknown)),
             ("Drops during playback", diagnostics.playbackFrames.summary),
             ("Drops around seeks", diagnostics.seekFrames.summary),
             ("Resolution changes", resolutions.isEmpty ? "Unavailable" : resolutionChanges.formatted()),
@@ -335,11 +367,19 @@ struct QualityHistory: Equatable {
         timeline.suffix(Self.capacity).contains { $0.width != nil || $0.videoKbps != nil || $0.rebuffering != nil }
     }
 
-    func report(for reading: Reading) -> String {
+    func report(for reading: Reading, includePrevious: Bool = false) -> String {
         var lines = ["iNetflix Playback Quality"]
         let current = reading.copyText
         let timings = timingMeasurements
         if !current.isEmpty { lines.append(current) }
+        if includePrevious, let previousSession {
+            lines.append("\nSession comparison")
+            lines.append("Measurement\tCurrent\tPrevious")
+            for (now, before) in zip(summary.rows, previousSession.rows) {
+                let value = timeToFirstPlayback == nil ? "—" : now.value
+                lines.append("\(now.name)\t\(value)\t\(before.value)")
+            }
+        }
         if !timings.isEmpty {
             lines.append("\nSession health")
             lines.append(healthSummary)

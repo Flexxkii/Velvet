@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Shelf: String, CaseIterable, Identifiable {
-    case resume, queue, favourites, recent, scenes, collections
+    case resume, queue, discover, favourites, recent, scenes, collections
     var id: String { rawValue }
     var section: LibrarySection? {
         switch self {
@@ -10,11 +10,11 @@ enum Shelf: String, CaseIterable, Identifiable {
         case .favourites: .favourites
         case .recent: .recent
         case .scenes: .bookmarks
-        case .collections: nil
+        case .collections, .discover: nil
         }
     }
 
-    var name: String { section?.rawValue ?? "Collections" }
+    var name: String { self == .discover ? "Discover on Netflix" : section?.rawValue ?? "Collections" }
 
     static func ordered(_ setting: String) -> [Shelf] {
         var seen = Set<Shelf>()
@@ -28,10 +28,12 @@ struct HomeSettings: View {
     @AppStorage("homeHidden") private var hidden = ""
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage("hideCompleted") private var hideCompleted = false
     var body: some View {
         let shelves = Shelf.ordered(order)
         VStack(alignment: .leading, spacing: 16) {
             Text("Customize Home").font(.title2.bold())
+            Toggle("Hide completed titles in Recently Watched", isOn: $hideCompleted)
             Text("Choose the sections to show. Drag to reorder them.").foregroundStyle(.secondary)
             List {
                 ForEach(shelves) { shelf in
@@ -85,6 +87,12 @@ struct HomeDashboard: View {
     @AppStorage("homeOrder") private var order = ""
     @AppStorage("homeHidden") private var hidden = ""
 
+    @AppStorage("hideCompleted") private var hideCompleted = false
+    private var recentItems: [RecentTitle] {
+        let featured = hidden.split(separator: ",").contains("resume") ? nil : history.recent?.id
+        return history.titles.filter { $0.id != featured && (!hideCompleted || $0.completed != true) }
+    }
+
     var body: some View {
         let shelves = Shelf.ordered(order).filter { !hidden.split(separator: ",").contains(Substring($0.id)) && hasData($0) }
         ScrollView {
@@ -107,9 +115,11 @@ struct HomeDashboard: View {
                         description: Text("Play a title, save a favourite or choose more sections in Customize Home."))
                 } else {
                     ForEach(shelves) { shelf in
-                        if shelf == .resume, let recent = history.recent {
-                            hero(recent)
-                            if history.unfinished.count > 1 { strip(shelf) }
+                        if shelf == .discover {
+                            DiscoveryShelves(browser: browser, history: history).id(history.profileKey)
+                        } else if shelf == .resume {
+                            if let recent = history.recent { hero(recent) }
+                            if history.unfinished.count > 1 || !history.suggestions.isEmpty { strip(shelf) }
                         } else { strip(shelf) }
                     }
                 }
@@ -119,8 +129,9 @@ struct HomeDashboard: View {
 
     private func hasData(_ shelf: Shelf) -> Bool {
         switch shelf {
-        case .resume: history.recent != nil
-        case .recent: !history.titles.isEmpty
+        case .discover: true
+        case .resume: history.recent != nil || !history.suggestions.isEmpty
+        case .recent: !recentItems.isEmpty
         case .scenes: !history.bookmarks.isEmpty
         case .collections: !history.personal.collections.isEmpty
         case .queue: !history.personal.queue.isEmpty
@@ -151,6 +162,7 @@ struct HomeDashboard: View {
                 }
                 HStack(spacing: 12) {
                     ProgressView(value: title.point.position / title.point.duration).frame(maxWidth: 170)
+                    if let season = title.seasonInfo { Text(season.summary).font(.callout) }
                     Text(title.remaining).font(.callout).monospacedDigit()
                 }
                 HStack(spacing: 12) {
@@ -158,6 +170,7 @@ struct HomeDashboard: View {
                         .buttonStyle(.borderedProminent).controlSize(.large)
                     Menu("More", systemImage: "ellipsis") {
                         LibraryActions(history: history, item: SavedTitle(title))
+                        Button("Remove from Continue Watching") { history.hideFromResume(title) }
                         Button("Show Continue Watching") { browser.showLibrary(.watching) }
                     }.fixedSize()
                 }.padding(.top, 5)
@@ -171,7 +184,7 @@ struct HomeDashboard: View {
     private func strip(_ shelf: Shelf) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(shelf == .resume ? "More to Resume" : shelf.name).font(.title2.bold())
+                Text(shelf == .resume ? (history.suggestions.isEmpty ? "More to Resume" : "Watch Next") : shelf.name).font(.title2.bold())
                 Spacer()
                 if let section = shelf.section {
                     Button("Show All") { browser.showLibrary(section) }.buttonStyle(.link)
@@ -212,8 +225,8 @@ struct HomeDashboard: View {
 
     private func items(_ shelf: Shelf) -> [SavedTitle] {
         switch shelf {
-        case .resume: history.unfinished.dropFirst().prefix(12).map(SavedTitle.init)
-        case .recent: history.titles.prefix(12).map(SavedTitle.init)
+        case .resume: history.suggestions + history.unfinished.dropFirst().prefix(12).map(SavedTitle.init)
+        case .recent: recentItems.prefix(12).map(SavedTitle.init)
         default: Array(history.personal.items(in: shelf.section ?? .recent).prefix(12))
         }
     }

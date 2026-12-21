@@ -39,6 +39,34 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var episodeRequest: EpisodeRequest?
     var episodeSelection: EpisodeSelection?
     let quickAdd = QuickAddHandler()
+    var previewRequest: PreviewRequest?
+    var cataloguePlayback: CataloguePlayback?
+    @Published private(set) var accessLocked = UserDefaults.standard.bool(forKey: AppLock.key)
+
+    func lockContent() {
+        accessLocked = true
+        nextSheet = nil
+        previewHandoff = nil
+        sheet = nil
+        notice = nil
+        episodeRequest = nil
+        episodeSelection = nil
+        previewRequest = nil
+        cataloguePlayback = nil
+        cancelPendingSeek()
+        webView.isHidden = true
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        webView.closeAllMediaPresentations(completionHandler: nil)
+    }
+
+    func unlockContent() {
+        guard accessLocked else { return }
+        accessLocked = false
+        webView.isHidden = false
+        if url == nil { load(Self.home) }
+        else if library == nil { webView.setAllMediaPlaybackSuspended(false, completionHandler: nil) }
+    }
 
     func cancelPendingSeek() {
         pendingPosition = nil
@@ -54,6 +82,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func showLibrary(_ section: LibrarySection) {
+        guard !accessLocked else { return }
         episodeRequest = nil
         guard fullscreenState == .notInFullscreen else { return }
         if library == nil {
@@ -65,13 +94,37 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func closeLibrary() {
-        guard library != nil else { return }
+        guard !accessLocked, library != nil else { return }
         library = nil
         webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         webView.window?.makeFirstResponder(webView)
     }
 
+    func preparePreviewPlayback() async {
+        guard !accessLocked, library != nil else { return }
+        library = nil
+        await webView.setAllMediaPlaybackSuspended(false)
+    }
+
     private var nextSheet: AppSheet?
+    private var previewHandoff: (() -> Void)?
+
+    // Let WebKit finish leaving the suspended catalogue and let the sheet
+    // release keyboard focus before opening the verified Netflix watch URL.
+    func playAfterDismissal(_ target: CataloguePlayback, history: WatchHistory) {
+        guard !accessLocked, sheet == .title, target.profile == history.profileKey,
+              target.destination != nil else { return }
+        previewHandoff = { [weak self, weak history, document, url] in
+            guard let self, !self.accessLocked, self.document == document, self.url == url,
+                  history?.profileKey == target.profile, target.expires > .now,
+                  let destination = target.destination else { return }
+            self.webView.window?.makeFirstResponder(self.webView)
+            self.load(destination)
+            self.cataloguePlayback = target
+        }
+        sheet = nil
+    }
+
     @Published private(set) var notice: String?
     private var noticeTask: Task<Void, Never>?
     private struct SceneRequest {
@@ -102,7 +155,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func didDismissSheet() {
-        if let nextSheet {
+        guard !accessLocked else { return }
+        if let previewHandoff {
+            self.previewHandoff = nil
+            previewHandoff()
+        } else if let nextSheet {
             self.nextSheet = nil
             sheet = nextSheet
         } else if library == nil {
@@ -115,7 +172,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 
     var isPlayer: Bool { NetflixURL.isPlayer(url) }
     // Element fullscreen moves the web view to a separate WebKit-owned window.
-    var canShowInfo: Bool { library == nil && isPlayer && failure == nil && fullscreenState == .notInFullscreen }
+    var canShowInfo: Bool { !accessLocked && library == nil && isPlayer && failure == nil && fullscreenState == .notInFullscreen }
 
     var title: String {
         if isPlayer { return "Now Watching" }
@@ -152,6 +209,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func load(_ destination: URL) {
+        guard !accessLocked else { return }
+        cataloguePlayback = nil
         episodeRequest = nil
         episodeSelection = nil
         closeLibrary()
@@ -190,7 +249,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func play(_ item: SavedTitle) {
-        guard item.valid else { return }
+        guard item.valid, !item.catalogue, !accessLocked else { return }
         closeLibrary()
         if item.path == url?.path, isPlayer, failure == nil { transport(.play); return }
         load(item.url)
@@ -335,7 +394,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func transport(_ command: TransportCommand) {
-        guard library == nil, isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
+        guard !accessLocked, library == nil, isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
         if command == .pause || command == .toggle || command == .play {
             transportPaused = command == .pause || (command == .toggle && wasPlaying)
             if transportPaused { requestedPlay = nil; replay?.interruptStart() }
@@ -437,6 +496,7 @@ final class CinemaWebView: WKWebView {
     weak var owner: Browser?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard owner?.accessLocked != true else { return false }
         // Netflix consumes modified F and M as full screen and mute. Route Mac
         // equivalents first, leaving plain F and M with the player.
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -446,12 +506,22 @@ final class CinemaWebView: WKWebView {
                 if !event.isARepeat { window?.toggleFullScreen(nil) }
                 return true
             }
-            if owner?.sheet == nil, !controls.miniPlayer, let key,
-               (flags == .command && ["k", "e", "b"].contains(key)) ||
-                (flags == [.command, .shift] && ["a", "s", "p", "r"].contains(key)) {
-                // Let the menu validate and handle these before Netflix sees them.
-                if event.isARepeat { return true }
-                return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+            if owner?.sheet == nil, let key {
+                let action = PlaybackShortcuts.action(key: key, flags: flags)
+                if action == .cinema, let owner, controls.canToggleCinema(in: owner) {
+                    if !event.isARepeat { controls.toggleCinema() }
+                    return true
+                }
+                // Handle the window toggle locally, even before the menu is installed.
+                if action == .mini, NetflixURL.isPlayer(url), owner?.canShowInfo != false,
+                   !controls.fullScreen, !controls.cinemaMode {
+                    if !event.isARepeat { controls.toggleMiniPlayer() }
+                    return true
+                }
+                if action != nil || (flags == .command && !controls.miniPlayer && ["k", "e", "b"].contains(key)) {
+                    if event.isARepeat { return true }
+                    return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+                }
             }
             if flags == .command, let owner, key == "/" || key == "l" {
                 if !event.isARepeat { owner.sheet = key == "/" ? .shortcuts : .link }
@@ -459,10 +529,6 @@ final class CinemaWebView: WKWebView {
             }
             if flags == .command && key == "f" {
                 controls.focusSearch()
-                return true
-            }
-            if key == "m" && flags == [.command, .shift] && NetflixURL.isPlayer(url) {
-                if !event.isARepeat { controls.toggleMiniPlayer() }
                 return true
             }
             if key == "m" && flags == .command && !controls.fullScreen {

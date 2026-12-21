@@ -4,21 +4,26 @@ import SwiftUI
 final class WindowControls: NSObject, ObservableObject {
     @Published var columns: NavigationSplitViewVisibility
     @Published var showingInfo = false
+    @Published var showingMiniLanguages = false
     @Published var floating = false
     @Published var searchRequested = false
     @Published private(set) var miniPlayer = false
     @Published private(set) var fullScreen = false
     @Published private(set) var cinemaMode = false
+    @Published private(set) var cinemaRequest = 0
+    var quietCinema: Bool { cinemaMode && defaults.bool(forKey: "cinemaQuiet") }
     @Published private(set) var minimized = false
     private(set) weak var window: NSWindow?
 
     private let defaults: UserDefaults
     private var beforePlayback: NavigationSplitViewVisibility?
     private var beforeCinema: NavigationSplitViewVisibility?
+    private var cinemaOrigin: CinemaOrigin?
     private var beforeMini: NavigationSplitViewVisibility?
     private var changingSize = false
     private var miniLayout = MiniPlayerLayout()
     private var miniStyle: MiniPlayerStyle?
+    private var followApplications = false
     private var pendingSnap: Task<Void, Never>?
     private var displayRecovery: Task<Void, Never>?
     private var frameKey: String { miniPlayer ? "miniPlayerFrame" : "playerFrame" }
@@ -28,6 +33,14 @@ final class WindowControls: NSObject, ObservableObject {
     }
     private var miniCorner: MiniPlayerCorner {
         defaults.string(forKey: "miniPlayerCorner").flatMap(MiniPlayerCorner.init) ?? .bottomRight
+    }
+    private var miniInset: CGFloat {
+        min(48, max(0, defaults.object(forKey: "miniPlayerInset") as? Double ?? 24))
+    }
+
+    func toggleCinema() {
+        guard !miniPlayer, !minimized, !changingSize, cinemaMode || !fullScreen else { return }
+        cinemaRequest += 1
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -40,8 +53,10 @@ final class WindowControls: NSObject, ObservableObject {
         guard self.window !== window else { return }
         pendingSnap?.cancel()
         displayRecovery?.cancel()
+        if let oldWindow = self.window { miniStyle?.restore(oldWindow) }
         miniStyle = nil
         cinemaMode = false
+        cinemaOrigin = nil
         restoreCinemaSidebar()
         let center = NotificationCenter.default
         center.removeObserver(self)
@@ -118,6 +133,7 @@ final class WindowControls: NSObject, ObservableObject {
             // A new preference overrides just that part of a saved custom frame.
             defaults.set(miniSize.rawValue, forKey: "miniPlayerFrameSize")
             defaults.set(miniCorner.rawValue, forKey: "miniPlayerFrameCorner")
+            defaults.set(miniInset, forKey: "miniPlayerFrameInset")
         }
     }
 
@@ -133,6 +149,9 @@ final class WindowControls: NSObject, ObservableObject {
     func prepareCinema(on display: NSRect?) {
         guard let window, !miniPlayer, !fullScreen, !cinemaMode, !changingSize else { return }
         saveFrame()
+        showingInfo = false
+        cinemaOrigin = CinemaOrigin(frame: window.frame, screenID: window.screen.flatMap(CinemaDisplay.identifier),
+                                    visibleFrame: window.screen?.visibleFrame)
         cinemaMode = true
         beforeCinema = columns
         columns = .detailOnly
@@ -150,6 +169,8 @@ final class WindowControls: NSObject, ObservableObject {
         cinemaMode = false
         restoreCinemaSidebar()
         applyFrame()
+        cinemaOrigin = nil
+        saveFrame()
     }
 
     private func restoreCinemaSidebar() {
@@ -161,29 +182,62 @@ final class WindowControls: NSObject, ObservableObject {
     // Resize the same window and web view. The split view needs one layout
     // cycle to release its full-size minimum before shrinking the player.
     func applyFrame() {
-        guard let window, !fullScreen else { return }
+        guard let window, !fullScreen, !cinemaMode else { return }
         let screens = NSScreen.screens
         guard let screen = screens.first(where: { $0 == window.screen }) ?? screens.first else { return }
+        let transitioning = changingSize
         changingSize = true
         defer { changingSize = false }
         let saved = defaults.string(forKey: frameKey).map(NSRectFromString)
-        let target = saved ?? window.frame
+        let target = cinemaOrigin?.restoredFrame ?? saved ?? window.frame
         let display = screens.first { $0.visibleFrame.contains(NSPoint(x: target.midX, y: target.midY)) } ?? screen
         let fitted: NSRect
         if miniPlayer {
-            if miniStyle == nil { miniStyle = MiniPlayerStyle(window) }
+            if miniStyle == nil { miniStyle = MiniPlayerStyle(window, followApplications: followApplications) }
+            updateMiniPlayerOpacity(defaults.object(forKey: "miniPlayerWindowOpacity") as? Double ?? 1)
             let oldSize = defaults.string(forKey: "miniPlayerFrameSize") ?? MiniPlayerSize.medium.rawValue
             let oldCorner = defaults.string(forKey: "miniPlayerFrameCorner") ?? MiniPlayerCorner.bottomRight.rawValue
             let useSize = saved == nil || oldSize != miniSize.rawValue
-            let useCorner = saved == nil || oldCorner != miniCorner.rawValue
+            let oldInset = defaults.object(forKey: "miniPlayerFrameInset") as? Double ?? 24
+            let useCorner = saved == nil || oldCorner != miniCorner.rawValue || oldInset != miniInset
             window.aspectRatio = NSSize(width: miniLayout.aspect, height: 1)
             fitted = miniLayout.frame(width: useSize ? miniSize.width : target.width, relativeTo: target,
-                                      in: display.visibleFrame, corner: useCorner ? miniCorner : nil)
+                                      in: display.visibleFrame, corner: useCorner ? miniCorner : nil, inset: miniInset)
         } else {
             fitted = Self.fitted(target, minimum: minimum, screen: display.visibleFrame)
         }
         window.level = miniPlayer || floating ? .floating : .normal
-        if fitted != window.frame { window.setFrame(fitted, display: true) }
+        transition(window, to: fitted, animate: transitioning)
+    }
+
+    private func transition(_ window: NSWindow, to frame: NSRect, animate: Bool) {
+        guard window.frame != frame else { return }
+        let smooth = animate && window.isVisible && window.isOnActiveSpace &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        window.setFrame(frame, display: true, animate: smooth)
+    }
+
+    func updateMiniPlayerOpacity(_ value: Double) {
+        guard miniPlayer, miniStyle != nil, let window else { return }
+        let workspace = NSWorkspace.shared
+        let opaque = workspace.accessibilityDisplayShouldReduceTransparency ||
+            workspace.accessibilityDisplayShouldIncreaseContrast
+        window.alphaValue = opaque || !value.isFinite ? 1 : min(1, max(0.4, value))
+    }
+
+    func updateMiniPlayerInset() {
+        guard let window, let screen = window.screen else { return }
+        let nearest = MiniPlayerCorner.near(window.frame, in: screen.visibleFrame)
+        adjustMiniPlayer(corner: nearest ?? miniCorner, animate: false)
+    }
+
+    func applicationSwitched(playing: Bool) {
+        guard playing, defaults.bool(forKey: "miniPlayerAuto"), !NSApp.isHidden,
+              !miniPlayer, !fullScreen, !cinemaMode, !minimized, !changingSize, !showingInfo,
+              let window, window.isVisible, !window.isMiniaturized, !window.inLiveResize,
+              window.attachedSheet == nil, !window.styleMask.contains(.fullScreen) else { return }
+        followApplications = true
+        toggleMiniPlayer()
     }
 
     func updateMiniPlayerAspect(_ aspect: CGFloat) {
@@ -202,22 +256,23 @@ final class WindowControls: NSObject, ObservableObject {
         adjustMiniPlayer(corner: corner)
     }
 
-    private func adjustMiniPlayer(width: CGFloat? = nil, corner: MiniPlayerCorner? = nil) {
+    private func adjustMiniPlayer(width: CGFloat? = nil, corner: MiniPlayerCorner? = nil, animate: Bool = true) {
         guard miniPlayer, !changingSize, !fullScreen, let window, let screen = window.screen else { return }
         let target = miniLayout.frame(width: width ?? window.frame.width, relativeTo: window.frame,
-                                      in: screen.visibleFrame, corner: corner)
+                                      in: screen.visibleFrame, corner: corner, inset: miniInset)
         changingSize = true
         window.aspectRatio = NSSize(width: miniLayout.aspect, height: 1)
-        if window.frame != target { window.setFrame(target, display: true) }
+        transition(window, to: target, animate: animate)
         changingSize = false
         saveFrame()
     }
 
     private func snapAfterDrag(_ window: NSWindow) {
         pendingSnap?.cancel()
+        let distance = min(96, max(16, defaults.object(forKey: "miniPlayerSnapDistance") as? Double ?? 48))
         guard !fullScreen, !minimized, defaults.object(forKey: "miniPlayerSnap") as? Bool != false,
               let screen = window.screen,
-              let corner = MiniPlayerCorner.near(window.frame, in: screen.visibleFrame) else { return }
+              let corner = MiniPlayerCorner.near(window.frame, in: screen.visibleFrame, distance: distance) else { return }
         // AppKit can post didMove before the user releases the title bar.
         pendingSnap = Task { [weak self, weak window, frame = window.frame] in
             while NSEvent.pressedMouseButtons & 1 != 0 {
@@ -234,7 +289,9 @@ final class WindowControls: NSObject, ObservableObject {
         saveFrame()
         changingSize = true
         showingInfo = false
+        showingMiniLanguages = false
         if miniPlayer {
+            followApplications = false
             if let window { miniStyle?.restore(window) }
             miniStyle = nil
             miniLayout = MiniPlayerLayout()

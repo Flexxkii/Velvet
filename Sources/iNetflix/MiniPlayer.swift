@@ -20,12 +20,12 @@ enum MiniPlayerCorner: String, CaseIterable {
     case bottomLeft = "Bottom Left"
     case bottomRight = "Bottom Right"
 
-    static func near(_ frame: NSRect, in screen: NSRect) -> Self? {
+    static func near(_ frame: NSRect, in screen: NSRect, distance: CGFloat = 48) -> Self? {
         let left = frame.midX < screen.midX
         let top = frame.midY > screen.midY
         let dx = left ? frame.minX - screen.minX : screen.maxX - frame.maxX
         let dy = top ? screen.maxY - frame.maxY : frame.minY - screen.minY
-        guard abs(dx) <= 48, abs(dy) <= 48 else { return nil }
+        guard abs(dx) <= distance, abs(dy) <= distance else { return nil }
         return top ? (left ? .topLeft : .topRight) : (left ? .bottomLeft : .bottomRight)
     }
 }
@@ -42,13 +42,13 @@ struct MiniPlayerLayout {
 
     // Preserve the two closest edges on resize, including on secondary displays.
     func frame(width: CGFloat, relativeTo previous: NSRect, in screen: NSRect,
-               corner: MiniPlayerCorner? = nil) -> NSRect {
+               corner: MiniPlayerCorner? = nil, inset: CGFloat = 24) -> NSRect {
         let w = min(max(Self.minimum.width, width), screen.width, floor(screen.height * aspect))
         let h = (w / aspect).rounded()
         let x, y: CGFloat
         if let corner {
-            let dx = min(24, (screen.width - w) / 2)
-            let dy = min(24, (screen.height - h) / 2)
+            let dx = min(inset, (screen.width - w) / 2)
+            let dy = min(inset, (screen.height - h) / 2)
             x = corner == .topLeft || corner == .bottomLeft ? screen.minX + dx : screen.maxX - w - dx
             y = corner == .topLeft || corner == .topRight ? screen.maxY - h - dy : screen.minY + dy
         } else {
@@ -162,14 +162,20 @@ struct MiniPlayerOverlay: View {
     let volumePercent: Int?
     let setVolume: (Double) -> Void
     let seek: (Double, Double) -> Void
-    let showLanguages: () -> Void
+    let browser: Browser
+    let recent: WatchHistory
+    let session: PlaybackSession
     let showEpisodes: () -> Void
 
+    @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @AppStorage("miniPlayerSize") private var size = MiniPlayerSize.medium
     @AppStorage("miniPlayerCorner") private var corner = MiniPlayerCorner.bottomRight
     @AppStorage("skipBackward") private var backward = 10
     @AppStorage("skipForward") private var forward = 10
     @AppStorage("miniPlayerOpacity") private var opacity = 0.9
+    @AppStorage("miniPlayerWindowOpacity") private var windowOpacity = 1.0
+    @AppStorage("miniPlayerInset") private var inset = 24.0
+    @AppStorage("miniPlayerControls") private var layout = MiniPlayerControls.expanded
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -180,7 +186,8 @@ struct MiniPlayerOverlay: View {
     @State private var editing = false
 
     private var visible: Bool {
-        pointer.visible || reading.state == "Paused" || focused || editing || voiceOver || switchControl || controls.showingInfo
+        pointer.visible || reading.state == "Paused" || focused || editing || voiceOver || switchControl ||
+            controls.showingInfo || controls.showingMiniLanguages
     }
 
     var body: some View {
@@ -189,15 +196,17 @@ struct MiniPlayerOverlay: View {
         GeometryReader { proxy in
             VStack(spacing: 2) {
                 controlBar
-                MiniPlayerSliders(reading: reading, volumePercent: volumePercent, setVolume: setVolume,
-                                  toggleMute: { transport(.mute) }, seek: seek,
-                                  expandVolume: voiceOver || switchControl, editing: $editing)
+                if layout == .expanded {
+                    MiniPlayerSliders(reading: reading, volumePercent: volumePercent, setVolume: setVolume,
+                                      toggleMute: { transport(.mute) }, seek: seek,
+                                      expandVolume: voiceOver || switchControl, editing: $editing)
+                }
             }
             .focusSection()
             .focused($focused)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .frame(maxWidth: 360)
+            .frame(maxWidth: layout == .expanded ? 360 : 278)
             .background {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(.regularMaterial)
@@ -208,12 +217,23 @@ struct MiniPlayerOverlay: View {
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: layout)
             .padding(.horizontal, 8)
             .padding(.top, min(34, max(0, proxy.size.height - 72)))
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .onAppear { pointer.start(controls: controls) }
-        .onDisappear { pointer.stop() }
+        .onDisappear {
+            pointer.stop()
+            controls.showingMiniLanguages = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            controls.showingMiniLanguages = false
+        }
+        .onChange(of: reduceTransparency || contrast == .increased ? 1 : windowOpacity, initial: true) { _, value in
+            controls.updateMiniPlayerOpacity(value)
+        }
+        .onChange(of: inset) { controls.updateMiniPlayerInset() }
         .onChange(of: MiniPlayerLayout.aspect(width: reading.width, height: reading.height), initial: true) { _, aspect in
             if let aspect { controls.updateMiniPlayerAspect(aspect) }
         }
@@ -223,9 +243,9 @@ struct MiniPlayerOverlay: View {
 
     private var controlBar: some View {
         let playing = reading.playingVideo || reading.state == "Buffering"
-        return HStack(spacing: 3) {
+        return HStack(spacing: 1) {
             actionButton("Exit Mini Player", symbol: "pip.exit", action: controls.toggleMiniPlayer)
-                .help("Exit Mini Player (⇧⌘M)")
+                .help("Exit Mini Player (\(shortcuts.label(.mini)))")
                 .disabled(controls.fullScreen)
             options
             QualityButton(reading: reading, history: history, showQuality: false, showingInfo: $controls.showingInfo)
@@ -241,8 +261,21 @@ struct MiniPlayerOverlay: View {
             }
             .disabled(reading.state == nil || reading.state == "Ended")
             Spacer(minLength: 0)
-            actionButton("Audio & Subtitles", symbol: "captions.bubble", action: showLanguages)
-            actionButton("Episodes", symbol: "rectangle.stack", action: showEpisodes)
+            actionButton("Smart Replay", symbol: "arrow.counterclockwise.circle") {
+                session.startReplay(browser: browser, history: recent)
+            }
+            .disabled(browser.loading || session.offline || reading.state == nil || reading.state == "Ended")
+            actionButton("Audio & Subtitles", symbol: "captions.bubble") { controls.showingMiniLanguages = true }
+                .disabled(browser.loading)
+                .popover(isPresented: $controls.showingMiniLanguages) {
+                    LanguagePicker(browser: browser, history: recent, session: session)
+                        .labelStyle(.automatic)
+                        .buttonStyle(.automatic)
+                        .font(.body)
+                }
+            if layout == .expanded {
+                actionButton("Episodes", symbol: "rectangle.stack", action: showEpisodes)
+            }
         }
         .font(.title3)
         .labelStyle(.iconOnly)
@@ -261,6 +294,19 @@ struct MiniPlayerOverlay: View {
 
     private var options: some View {
         Menu {
+            Picker("Controls", selection: $layout) {
+                ForEach(MiniPlayerControls.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if layout == .compact {
+                Button("Episodes…", action: showEpisodes)
+                Button("Mute or Unmute") { transport(.mute) }
+            }
+            Menu("Window Opacity") {
+                ForEach([1.0, 0.85, 0.7, 0.55, 0.4], id: \.self) { value in
+                    Button(value.formatted(.percent)) { windowOpacity = value }
+                }
+            }
+            .disabled(reduceTransparency || contrast == .increased)
             Section("Size") {
                 ForEach(MiniPlayerSize.allCases, id: \.self) { size in
                     Button(size.rawValue) { controls.resizeMiniPlayer(to: size) }
@@ -272,12 +318,12 @@ struct MiniPlayerOverlay: View {
                 }
             }
         } label: {
-            Label("Size and Position", systemImage: "rectangle.expand.vertical")
+            Label("Mini Player Options", systemImage: "ellipsis.circle")
         }
         .menuIndicator(.hidden)
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Size and position")
+        .help("Controls, opacity, size and position")
     }
 }
 
@@ -288,11 +334,24 @@ struct MiniPlayerStyle {
     private let transparent: Bool
     private let buttons: [NSWindow.ButtonType]
     private let aspectRatio: NSSize
+    private let increments: NSSize
+    private let alpha: CGFloat
+    private let previousBehavior: NSWindow.CollectionBehavior?
 
-    init(_ window: NSWindow) {
+    init(_ window: NSWindow, followApplications: Bool = false) {
         title = window.titleVisibility
         transparent = window.titlebarAppearsTransparent
         aspectRatio = window.aspectRatio
+        increments = window.resizeIncrements
+        alpha = window.alphaValue
+        previousBehavior = followApplications ? window.collectionBehavior : nil
+        if let previousBehavior {
+            // Replace mutually exclusive AppKit roles only for the automatic
+            // floating window. A normal window stays on its original Space.
+            window.collectionBehavior = previousBehavior
+                .subtracting([.primary, .auxiliary, .moveToActiveSpace, .fullScreenPrimary, .fullScreenNone])
+                .union([.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary])
+        }
         buttons = [.closeButton, .miniaturizeButton, .zoomButton]
             .filter { window.standardWindowButton($0)?.isHidden == false }
         window.titleVisibility = .hidden
@@ -301,7 +360,16 @@ struct MiniPlayerStyle {
     }
 
     func restore(_ window: NSWindow) {
-        window.aspectRatio = aspectRatio
+        if let previousBehavior { window.collectionBehavior = previousBehavior }
+        window.alphaValue = alpha
+        // An unconstrained window reports a zero ratio. Assigning it as
+        // a constraint can produce a non-finite frame on full-screen exit.
+        if aspectRatio.width > 0 && aspectRatio.height > 0 {
+            window.aspectRatio = aspectRatio
+        } else {
+            window.resizeIncrements = increments.width > 0 && increments.height > 0
+                ? increments : NSSize(width: 1, height: 1)
+        }
         window.titleVisibility = title
         window.titlebarAppearsTransparent = transparent
         for button in buttons { window.standardWindowButton(button)?.isHidden = false }

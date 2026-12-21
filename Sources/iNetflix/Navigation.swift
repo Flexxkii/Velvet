@@ -205,6 +205,7 @@ struct Sidebar: View {
 
 struct NavigationCommands: Commands {
     @AppStorage("immersivePlayback") private var immersivePlayback = true
+    @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
 
@@ -215,22 +216,32 @@ struct NavigationCommands: Commands {
     let session: PlaybackSession
     @ObservedObject var menuBar: MenuBarController
 
-    private var canPresent: Bool {
-        browser.fullscreenState == .notInFullscreen && browser.sheet == nil && !controls.miniPlayer
+    private var available: Bool {
+        !browser.accessLocked && browser.fullscreenState == .notInFullscreen && browser.sheet == nil
     }
-    private var playerReady: Bool { canPresent && browser.canShowInfo && !browser.loading }
+    private var canPresent: Bool { available && !controls.miniPlayer }
+    private var playerReady: Bool { available && browser.canShowInfo && !browser.loading }
 
     var body: some Commands {
         SidebarCommands()
         CommandGroup(after: .newItem) {
             Button("Open Netflix Link…") { browser.sheet = .link }.keyboardShortcut("l")
-                .disabled(browser.fullscreenState != .notInFullscreen)
+                .disabled(!available)
         }
         CommandGroup(replacing: .help) {
             Button("Keyboard Shortcuts") { browser.sheet = .shortcuts }.keyboardShortcut("/")
-                .disabled(browser.fullscreenState != .notInFullscreen)
+                .disabled(!available)
         }
         CommandMenu("Go") {
+            goCommands.disabled(browser.accessLocked)
+        }
+        CommandMenu("Playback") {
+            playbackCommands.disabled(browser.accessLocked)
+        }
+    }
+
+    private var goCommands: some View {
+        Group {
             Button("Home") { browser.showLibrary(.home) }.keyboardShortcut("0").disabled(!canPresent)
             Button("Universal Search…") { browser.sheet = .palette }
                 .keyboardShortcut("k").disabled(!canPresent)
@@ -250,11 +261,14 @@ struct NavigationCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
             }
         }
-        CommandMenu("Playback") {
+    }
+
+    private var playbackCommands: some View {
+        Group {
             Toggle("Private Viewing", isOn: Binding(get: { history.privateViewing }, set: history.setPrivate))
-                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .keyboardShortcut(shortcuts.shortcut(.privateViewing)).disabled(!available)
             Button("Smart Replay") { session.startReplay(browser: browser, history: history) }
-                .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(!playerReady)
+                .keyboardShortcut(shortcuts.shortcut(.replay)).disabled(!playerReady)
             Divider()
             Button("Play or Pause") { browser.transport(.toggle) }
                 .disabled(!browser.isPlayer || browser.failure != nil || browser.library != nil)
@@ -274,17 +288,28 @@ struct NavigationCommands: Commands {
             Group {
                 Button("Episodes…") { browser.sheet = .episodes }.keyboardShortcut("e")
                 Button("Add Bookmark…") { browser.sheet = .bookmark }.keyboardShortcut("b")
-                Button("Audio & Subtitles") { browser.sheet = .languages }
-                    .keyboardShortcut("a", modifiers: [.command, .shift])
+            }.disabled(!playerReady || controls.miniPlayer)
+            Group {
+                Button("Audio & Subtitles") {
+                    if controls.miniPlayer {
+                        controls.showingInfo = false
+                        controls.showingMiniLanguages = true
+                    } else { browser.sheet = .languages }
+                }.keyboardShortcut(shortcuts.shortcut(.languages))
                 Button("Toggle Subtitles") {
                     session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey, title: session.title)
-                }.keyboardShortcut("s", modifiers: [.command, .shift])
+                }.keyboardShortcut(shortcuts.shortcut(.subtitles))
             }.disabled(!playerReady)
             Divider()
+            Button(controls.cinemaMode ? "Exit Cinema Mode" : "Enter Cinema Mode") {
+                if controls.canToggleCinema(in: browser) { controls.toggleCinema() }
+            }
+            .keyboardShortcut(shortcuts.shortcut(.cinema))
+            .disabled(!controls.canToggleCinema(in: browser))
             Button(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player",
                    action: controls.toggleMiniPlayer)
-                .keyboardShortcut("m", modifiers: [.command, .shift])
-                .disabled(!browser.canShowInfo || controls.fullScreen)
+                .keyboardShortcut(shortcuts.shortcut(.mini))
+                .disabled(!available || !browser.canShowInfo || controls.fullScreen || controls.cinemaMode)
             if controls.miniPlayer {
                 Menu("Mini Player Size") {
                     ForEach(MiniPlayerSize.allCases, id: \.self) { size in
@@ -308,5 +333,12 @@ struct NavigationCommands: Commands {
             Divider()
             Button("Play Test Episode – Our Planet II") { browser.load(Browser.episode) }
         }
+    }
+}
+
+extension WindowControls {
+    func canToggleCinema(in browser: Browser) -> Bool {
+        !browser.accessLocked && (cinemaMode || (browser.canShowInfo && !miniPlayer && !fullScreen &&
+            !minimized && browser.sheet == nil && browser.fullscreenState == .notInFullscreen))
     }
 }

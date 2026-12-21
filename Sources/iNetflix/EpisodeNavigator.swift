@@ -227,6 +227,13 @@ struct EpisodeNavigator: View {
         guard !Task.isCancelled, valid else { return }
         if response == "selected" { dismiss(); return }
         if let response, let readout = try? JSONDecoder().decode(EpisodeReadout.self, from: Data(response.utf8)) {
+            if let index = readout.episodes.firstIndex(where: \.current) {
+                let next = readout.episodes.dropFirst(index + 1).first.flatMap {
+                    $0.enabled ? savedTitle(for: $0, season: readout.season) : nil
+                }
+                history.rememberSeason(SeasonProgress(name: readout.season, index: index + 1,
+                    total: readout.episodes.count, next: next), path: path)
+            }
             menu = readout
             failed = false
         } else {

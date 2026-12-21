@@ -42,6 +42,37 @@ struct PlayerReadoutTests {
         return try #require(value as? [String: String])
     }
 
+    @Test(.timeLimit(.minutes(1))) func countsInterPollSeeksOnceAndReportsMuteSeparately() async throws {
+        let view = try await fixture("<video></video>", on: "/watch/1")
+        let script = PlayerReadout.script(includeDiagnostics: false, includeSession: true)
+        func sample(_ setup: String) async throws -> [String: String] {
+            let result = try await view.evaluateJavaScript(setup + ";\n" + script, in: nil, contentWorld: .defaultClient)
+            return try #require(result as? [String: String])
+        }
+        let initial = try await sample("""
+            window.v = document.querySelector('video');
+            Object.defineProperties(v, {videoWidth:{value:1920},videoHeight:{value:1080}});
+            v.volume = 0.001
+            """)
+        #expect(initial["muted"] == "0" && initial["volume"] == "0")
+        #expect(initial["seekSequence"] == "0")
+        let muted = try await sample("v.muted = true")
+        #expect(muted["muted"] == "1")
+        let moved = try await sample("v.dispatchEvent(new Event('seeking')); v.muted = false; v.volume = 0")
+        #expect(moved["muted"] == "1" && moved["seekSequence"] == "1")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func unfamiliarControlsDoNotOverrideRecognizedPlayerOrDialogs() async throws {
+        let unfamiliar = "<button>Private label</button>"
+        let data = try await read(unfamiliar, session: true)
+        #expect(data["unknownLayout"] == "1" && !data.values.contains("Private label"))
+        for markup in ["<button hidden>Skip</button>", "<div role='dialog'>\(unfamiliar)</div>",
+                       "<video data-state='Playing'></video>\(unfamiliar)", "<button data-uia='control-play'>Play</button>"] {
+            let sample = try await read(markup, session: true)
+            #expect(sample["unknownLayout"] == nil)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func immersionNeedsOnlyVisibleVideoState() async throws {
         let report = "<textarea>Playing bitrate (a/v): 192 / 2114 (1920x1080)</textarea>"
         let playing = try await read("<video data-state='Playing'></video>" + report, details: false)

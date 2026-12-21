@@ -2,7 +2,7 @@ import Playback
 import SwiftUI
 
 enum AppSheet: String, Identifiable {
-    case link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
+    case title, link, shortcuts, palette, homeSettings, quickAdd, episodes, newCollection, addQueue, languages, bookmark
     var id: String { rawValue }
 }
 
@@ -14,7 +14,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
     weak var controls: WindowControls?
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        guard let browser, let controls else { return nil }
+        guard let browser, !browser.accessLocked, let controls else { return nil }
         let menu = NSMenu()
         func add(_ name: String, _ symbol: String, _ action: Selector) {
             let item = menu.addItem(withTitle: name, action: action, keyEquivalent: "")
@@ -35,6 +35,7 @@ final class AppActions: NSObject, NSApplicationDelegate {
     }
 
     private func reveal() {
+        guard browser?.accessLocked == false else { return }
         NSApp.activate()
         if let window = controls?.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
@@ -50,9 +51,9 @@ final class AppActions: NSObject, NSApplicationDelegate {
         if controls?.minimized == true { reveal() }
         browser?.transport(.toggle)
     }
-    @objc private func mini() { reveal(); controls?.toggleMiniPlayer() }
+    @objc private func mini() { guard browser?.accessLocked == false else { return }; reveal(); controls?.toggleMiniPlayer() }
     @objc private func search() { reveal(); controls?.focusSearch() }
-    @objc private func home() { reveal(); if controls?.miniPlayer == true { controls?.toggleMiniPlayer() }; browser?.showLibrary(.home) }
+    @objc private func home() { guard browser?.accessLocked == false else { return }; reveal(); if controls?.miniPlayer == true { controls?.toggleMiniPlayer() }; browser?.showLibrary(.home) }
 
     func applicationWillTerminate(_ notification: Notification) { history.save() }
 }
@@ -99,14 +100,21 @@ struct LinkSheet: View {
 
 struct ShortcutSheet: View {
     @Environment(\.dismiss) private var dismiss
-    private let playback = [
-        ("Play or pause", "Space"), ("Seek 10 seconds", "←  →"),
-        ("Volume", "↓  ↑"), ("Mute", "M"), ("Full screen", "F"),
-        ("Mini Player", "⇧⌘M"), ("Playback information", "⌘I"),
-        ("Immersive playback", "⇧⌘I"), ("Episodes", "⌘E"), ("Add bookmark", "⌘B"),
-        ("Smart Replay", "⇧⌘R"), ("Private Viewing", "⇧⌘P"),
-        ("Audio & subtitles", "⇧⌘A"), ("Toggle subtitles", "⇧⌘S")
-    ]
+    @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
+    @AppStorage("skipBackward") private var backward = 10
+    @AppStorage("skipForward") private var forward = 10
+    private var playback: [(String, String)] {
+        [
+            ("Play or pause", "Space"),
+            ("Back \(SkipInterval.valid(backward))s / forward \(SkipInterval.valid(forward))s", "←  →"),
+            ("Volume", "↓  ↑"), ("Mute", "M"), ("Full screen", "F"),
+            ("Cinema Mode", shortcuts.label(.cinema)), ("Mini Player", shortcuts.label(.mini)),
+            ("Playback information", "⌘I"), ("Immersive playback", "⇧⌘I"),
+            ("Episodes", "⌘E"), ("Add bookmark", "⌘B"),
+            ("Smart Replay", shortcuts.label(.replay)), ("Private Viewing", shortcuts.label(.privateViewing)),
+            ("Audio & subtitles", shortcuts.label(.languages)), ("Toggle subtitles", shortcuts.label(.subtitles))
+        ]
+    }
     private let window = [
         ("Universal Search", "⌘K"), ("Home", "⌘0"), ("Search", "⌘F"), ("Open Netflix link", "⌘L"), ("Go to section", "⌘1–7"),
         ("Back or forward", "⌘[  ⌘]"), ("Reload", "⌘R"), ("Keep on top", "⇧⌘T"),

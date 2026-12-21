@@ -10,6 +10,7 @@ struct QuickAction: Identifiable {
     enum Target: Hashable {
         case library(LibrarySection), title(String), scene(UUID), catalogue(Catalogue), search(URL), sheet(AppSheet)
         case transport(TransportCommand), info, mini, languages, subtitles, settings, replay, suggestion(String)
+        case cinema, privateViewing
     }
 
     let id: Target
@@ -39,7 +40,8 @@ struct QuickAction: Identifiable {
     static func results(query: String, titles: [RecentTitle], bookmarks: [SceneBookmark],
                         player: Bool, recognized: Bool, mini: Bool, fullScreen: Bool, personal: PersonalLibrary = .init(),
                         searches: [String] = [], filter: SearchFilter = .all,
-                        backward: Int = 10, forward: Int = 10) -> [Self] {
+                        backward: Int = 10, forward: Int = 10, shortcuts: PlaybackShortcuts = .init(),
+                        cinema: Bool = false, privateViewing: Bool = false) -> [Self] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var actions: [Self] = []
         if player {
@@ -48,17 +50,20 @@ struct QuickAction: Identifiable {
                 Self(.sheet(.episodes), "Episodes", "rectangle.stack", "⌘E"),
                 Self(.sheet(.bookmark), "Add Bookmark", "bookmark", "⌘B",
                      detail: recognized ? "" : "Choose a profile on Netflix Home first", enabled: recognized),
-                Self(.languages, "Audio & Subtitles", "captions.bubble", "⇧⌘A"),
-                Self(.subtitles, "Toggle Subtitles", "captions.bubble.fill", "⇧⌘S"),
+                Self(.languages, "Audio & Subtitles", "captions.bubble", shortcuts.label(.languages)),
+                Self(.subtitles, "Toggle Subtitles", "captions.bubble.fill", shortcuts.label(.subtitles)),
                 Self(.info, "Playback Information", "info.circle", "⌘I"),
-                Self(.replay, "Smart Replay", "gobackward.15", "⇧⌘R", keywords: "What did they say?"),
+                Self(.replay, "Smart Replay", "gobackward", shortcuts.label(.replay), keywords: "What did they say?"),
                 Self(.transport(.backward), "Back \(backward) Seconds", "gobackward"),
                 Self(.transport(.forward), "Forward \(forward) Seconds", "goforward"),
                 Self(.transport(.mute), "Mute or Unmute", "speaker.slash", "M")
             ]
-            if !fullScreen {
-                actions.append(Self(.mini, mini ? "Exit Mini Player" : "Enter Mini Player", "pip", "⇧⌘M"))
+            if !fullScreen && !cinema {
+                actions.append(Self(.mini, mini ? "Exit Mini Player" : "Enter Mini Player", "pip", shortcuts.label(.mini)))
             }
+        }
+        if cinema || (player && !mini && !fullScreen) {
+            actions.append(Self(.cinema, cinema ? "Exit Cinema Mode" : "Enter Cinema Mode", "film", shortcuts.label(.cinema)))
         }
         let progress = Dictionary(titles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var tags: [String: [String]] = [:]
@@ -86,6 +91,8 @@ struct QuickAction: Identifiable {
             Self(.catalogue(page), page.name, page.symbol, "⌘\(index + 1)")
         }
         actions += [
+            Self(.privateViewing, privateViewing ? "Turn Off Private Viewing" : "Turn On Private Viewing",
+                 "eye.slash", shortcuts.label(.privateViewing)),
             Self(.sheet(.link), "Open Netflix Link…", "link", "⌘L"),
             Self(.sheet(.shortcuts), "Keyboard Shortcuts", "keyboard", "⌘/"),
             Self(.settings, "Settings…", "gearshape", "⌘,")
@@ -137,6 +144,7 @@ struct CommandPalette: View {
     @State private var filter = SearchFilter.all
     @AppStorage("skipBackward") private var backward = 10
     @AppStorage("skipForward") private var forward = 10
+    @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @State private var selection: QuickAction.Target?
 
     private var player: Bool { browser.canShowInfo && !browser.loading }
@@ -146,7 +154,8 @@ struct CommandPalette: View {
                                        player: player, recognized: history.recognized,
                                        mini: controls.miniPlayer, fullScreen: controls.fullScreen,
                                        personal: history.personal, searches: history.privateViewing ? [] : history.searches,
-                                       filter: filter, backward: SkipInterval.valid(backward), forward: SkipInterval.valid(forward))
+                                       filter: filter, backward: SkipInterval.valid(backward), forward: SkipInterval.valid(forward),
+                                       shortcuts: shortcuts, cinema: controls.cinemaMode, privateViewing: history.privateViewing)
         let selected = QuickAction.selection(in: rows, current: selection)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -198,6 +207,7 @@ struct CommandPalette: View {
         .onChange(of: query) { selection = nil }
         .onChange(of: filter) { selection = nil }
         .onChange(of: history.profileKey) { browser.sheet = nil }
+        .onChange(of: browser.accessLocked) { if browser.accessLocked { browser.sheet = nil } }
         .onExitCommand { browser.sheet = nil }
     }
 
@@ -239,7 +249,7 @@ struct CommandPalette: View {
     }
 
     private func run(_ target: QuickAction.Target) {
-        guard browser.sheet == .palette else { return }
+        guard !browser.accessLocked, browser.sheet == .palette else { return }
         if case .suggestion(let text) = target { query = text; selection = nil; return }
         if case .sheet(let sheet) = target {
             if sheet == .bookmark && (!history.recognized || !player) { return }
@@ -262,6 +272,22 @@ struct CommandPalette: View {
             history.recordSearch(query)
             browser.load(url)
         case .replay: session.startReplay(browser: browser, history: history)
+        case .privateViewing: history.setPrivate(!history.privateViewing)
+        case .cinema:
+            // AppKit can't move a window to another Space while its sheet
+            // is attached. Recheck the target after the dismissal animation.
+            Task { @MainActor [weak browser, weak controls, document = browser.document,
+                               path = browser.requestedPath, active = controls.cinemaMode] in
+                guard let browser, let controls, let window = controls.window else { return }
+                let deadline = ContinuousClock.now + .seconds(1)
+                while window.attachedSheet != nil || !window.isKeyWindow {
+                    guard ContinuousClock.now < deadline, browser.sheet == nil else { return }
+                    do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                }
+                guard controls.window === window, controls.cinemaMode == active, browser.document == document,
+                      browser.requestedPath == path, controls.canToggleCinema(in: browser) else { return }
+                controls.toggleCinema()
+            }
         case .suggestion: break
         case .settings: openSettings()
         case .transport(let command): browser.transport(command)

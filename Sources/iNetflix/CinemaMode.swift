@@ -11,6 +11,26 @@ enum CinemaExit: String, CaseIterable {
     }
 }
 
+/// Keep the window's offset on its original display if the user rearranges
+/// monitors while watching on a different one. Fitting handles disconnection.
+struct CinemaOrigin {
+    let frame: NSRect
+    let screenID: String?
+    let visibleFrame: NSRect?
+
+    func restored(on current: NSRect?) -> NSRect {
+        guard let current, let visibleFrame else { return frame }
+        return frame.offsetBy(dx: current.minX - visibleFrame.minX, dy: current.maxY - visibleFrame.maxY)
+    }
+
+    @MainActor var restoredFrame: NSRect {
+        let current = screenID.flatMap { id in
+            NSScreen.screens.first { CinemaDisplay.identifier($0) == id }?.visibleFrame
+        }
+        return restored(on: current)
+    }
+}
+
 struct CinemaDisplay: Identifiable {
     let id: String
     let name: String
@@ -56,6 +76,8 @@ struct CinemaSettings: View {
     @AppStorage("cinemaExit") private var exit = CinemaExit.leavingPlayer
     @AppStorage("cinemaPointerInfo") private var showInfo = false
     @AppStorage("cinemaInfoFields") private var fields = CinemaInfoFields.all
+    @AppStorage("cinemaQuiet") private var quiet = false
+    @AppStorage("cinemaKeepCursor") private var keepCursor = false
     @State private var displays = CinemaDisplay.available
     @State private var editingDisplay = ""
 
@@ -71,11 +93,11 @@ struct CinemaSettings: View {
                     Text("Disconnected · using current display").tag(display)
                 }
             }
-            .disabled(!automatic)
             Picker("Exit full screen", selection: $exit) {
                 ForEach(CinemaExit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            .disabled(!automatic)
+            Toggle("Keep the pointer visible in Cinema Mode", isOn: $keepCursor)
+            Toggle("Silence iNetflix notices and playback overlays", isOn: $quiet)
             Toggle("Show playback information on pointer movement", isOn: $showInfo)
             if showInfo {
                 Picker("Show over video", selection: $fields) {
@@ -85,7 +107,7 @@ struct CinemaSettings: View {
         } header: {
             Text("Cinema Mode")
         } footer: {
-            Text("Exit automatic full screen to restore your window. If the preferred display disconnects, playback uses an available display.")
+            Text("Use the Playback menu to enter or exit Cinema Mode. Silencing notices keeps playback prompts available and leaves macOS notifications unchanged.")
         }
         .onAppear { displays = CinemaDisplay.available }
         .onChange(of: display) { editingDisplay = display }
@@ -102,7 +124,7 @@ struct CinemaSettings: View {
             } header: {
                 Text("Settings for each Cinema Mode display")
             } footer: {
-                Text("HDR headroom describes the display. Check ⌘I for the Netflix stream format. Dimming clears when you pause, switch apps or press Esc.")
+                Text("Movie blacks out other displays and exits at the end of the title. Desk keeps other displays visible. Pause, switch apps or press Esc to clear the surround. Check ⌘I for the Netflix stream format.")
             }
         }
     }
@@ -115,12 +137,13 @@ struct CinemaPointerInfo: View {
     @AppStorage("cinemaPointerInfo") private var enabled = false
     @AppStorage("cinemaInfoFields") private var fields = CinemaInfoFields.all
     @AppStorage("showQualityOverlay") private var qualityOverlay = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let timeline = PlaybackTimeline(reading)
         let quality = !qualityOverlay && (fields == .all || fields == .quality) ? reading.toolbarQuality : nil
         let heading = fields == .all || fields == .title ? title : nil
-        if enabled, immersion.pointerActive, reading.playingVideo, heading != nil || timeline != nil || quality != nil {
+        if enabled, reading.playingVideo, heading != nil || timeline != nil || quality != nil {
             HStack(spacing: 10) {
                 if let heading { Text(heading).lineLimit(1) }
                 if let timeline {
@@ -139,6 +162,9 @@ struct CinemaPointerInfo: View {
             .padding(.leading, 20).padding(.top, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
+            .accessibilityHidden(!immersion.pointerActive)
+            .opacity(immersion.pointerActive ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: immersion.pointerActive)
         }
     }
 }

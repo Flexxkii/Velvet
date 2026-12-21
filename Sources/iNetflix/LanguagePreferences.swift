@@ -26,6 +26,16 @@ struct LanguageSeries: Equatable {
         if audio.isEmpty && subtitles.isEmpty { defaults.removeObject(forKey: key) }
         else { defaults.set(["audio": audio, "subtitles": subtitles], forKey: key) }
     }
+
+    func replayInterval(in defaults: UserDefaults = .standard) -> Int? {
+        let value = defaults.integer(forKey: key + ".replay")
+        return SkipInterval.choices.contains(value) ? value : nil
+    }
+
+    func saveReplayInterval(_ seconds: Int?, in defaults: UserDefaults = .standard) {
+        if let seconds, SkipInterval.choices.contains(seconds) { defaults.set(seconds, forKey: key + ".replay") }
+        else { defaults.removeObject(forKey: key + ".replay") }
+    }
 }
 
 struct LanguageChoice: Equatable {
@@ -143,6 +153,9 @@ struct LanguageMenu {
 
 @MainActor
 final class LanguageController {
+    private let captions = CaptionController()
+    private var languageBusy = false
+    var pickerVisible = false
     private var handledPath: String?
     private var waiting: (path: String, profile: String, deadline: ContinuousClock.Instant?)?
     private var request = 0
@@ -153,7 +166,19 @@ final class LanguageController {
     func reset() {
         handledPath = nil
         waiting = nil
+        languageBusy = false
+        resetCaptions()
         request += 1
+    }
+
+    func resetCaptions() { captions.reset() }
+
+    func observeCaptions(browser: Browser, profileKey: String?, title: String?, muted: Bool?,
+                         blocked: Bool, replaying: Bool) {
+        guard !blocked, !pickerVisible, !languageBusy else { return }
+        if let deadline = waiting?.deadline, .now < deadline { return }
+        captions.observe(browser: browser, profileKey: profileKey, title: title, muted: muted,
+                         replaying: replaying, defaults: defaults)
     }
 
     // The episode label can arrive a few playback samples after a plain title.
@@ -178,7 +203,7 @@ final class LanguageController {
     }
 
     func restoreIfNeeded(browser: Browser, profileKey: String?, title: String?) {
-        guard let path = activePath(browser),
+        guard !captions.defersLanguageRestore, !pickerVisible, let path = activePath(browser),
               let choice = firstChoice(path: path, profileKey: profileKey, title: title) else { return }
         perform("restore", browser: browser, path: path, choice: choice)
     }
@@ -193,6 +218,7 @@ final class LanguageController {
     func beginReplay(path: String, profileKey: String?, title: String?) -> LanguageChoice {
         handledPath = path
         waiting = nil
+        languageBusy = false
         request += 1
         return LanguageChoice(profileKey: profileKey, title: title, defaults: defaults)
     }
@@ -207,8 +233,11 @@ final class LanguageController {
         guard browser.canShowInfo, !browser.loading, browser.url?.path == path,
               browser.webView.url == browser.url else { return nil }
         handledPath = path
+        waiting = nil
         request += 1
         let token = request
+        languageBusy = true
+        defer { if token == request { languageBusy = false } }
         let document = browser.document
         let result = try? await browser.webView.callAsyncJavaScript(LanguageReadout.command, arguments: [
             "action": apply ? "apply" : "list", "expectedPath": path, "audio": audio, "subtitles": subtitles
@@ -226,14 +255,17 @@ final class LanguageController {
 
     private func perform(_ action: String, browser: Browser, path: String, choice: LanguageChoice? = nil) {
         handledPath = path
+        waiting = nil
+        languageBusy = true
         request += 1
         let document = browser.document
         browser.webView.callAsyncJavaScript(LanguageReadout.command, arguments: [
             "action": action, "expectedPath": path, "audio": choice?.audio ?? "",
             "subtitles": choice?.subtitles ?? "", "preferences": choice?.preferences ?? [:]
         ], in: nil, in: .defaultClient) { [weak self, weak browser, request] result in
-            guard self?.request == request, let browser,
-                  browser.document == document, browser.url?.path == path else { return }
+            guard let self, self.request == request else { return }
+            languageBusy = false
+            guard let browser, browser.document == document, browser.url?.path == path else { return }
             if case .success(let value) = result {
                 if action == "menu", value as? Bool == true { return }
                 if let message = LanguageMenu(value)?.confirmation {
