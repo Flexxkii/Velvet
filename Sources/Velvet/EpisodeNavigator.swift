@@ -12,6 +12,8 @@ struct EpisodeNavigator: View {
     @State private var token = UUID().uuidString
     @State private var document: Int
     @State private var path: String
+    @State private var profileKey: String?
+    @State private var fullscreen: WKWebView.FullscreenState
     @State private var menu: EpisodeReadout?
     @State private var request: Request? = .open
     @State private var wasPaused = false
@@ -27,10 +29,13 @@ struct EpisodeNavigator: View {
         self.history = history
         _path = State(initialValue: browser.url?.path ?? "")
         _document = State(initialValue: browser.document)
+        _profileKey = State(initialValue: history.profileKey)
+        _fullscreen = State(initialValue: browser.fullscreenState)
     }
 
     private var valid: Bool {
-        browser.canShowInfo && !browser.loading && browser.document == document &&
+        browser.sheet == .episodes && browser.canShowEpisodes && browser.fullscreenState == fullscreen &&
+            browser.document == document && history.profileKey == profileKey &&
             browser.url?.path == path && browser.webView.url == browser.url
     }
 
@@ -117,9 +122,12 @@ struct EpisodeNavigator: View {
             .padding(20)
         }
         .frame(width: 560, height: 420)
+        .disabled(!valid)
         .onExitCommand { dismiss() }
         .onChange(of: valid) { if !valid { dismiss() } }
         .onChange(of: session.reading.state, initial: true) {
+            // In the original window the viewer can keep browsing as playback resumes.
+            guard fullscreen == .notInFullscreen else { return }
             if session.reading.state == "Paused" { wasPaused = true }
             if wasPaused && session.reading.playingVideo { dismiss() }
         }
@@ -209,7 +217,8 @@ struct EpisodeNavigator: View {
 
     private func perform(_ request: Request) async {
         guard valid else { dismiss(); return }
-        var arguments: [String: Any] = ["token": token, "expectedPath": path]
+        var arguments: [String: Any] = ["token": token, "expectedPath": path,
+                                        "fullscreenSheet": fullscreen == .inFullscreen]
         switch request {
         case .open: arguments["action"] = "open"
         case .seasons: arguments["action"] = "seasons"
@@ -226,9 +235,15 @@ struct EpisodeNavigator: View {
         let response = try? await browser.webView.callAsyncJavaScript(EpisodeReadout.script,
             arguments: arguments, in: nil, contentWorld: .defaultClient) as? String
         guard !Task.isCancelled, valid else { return }
-        if response == "selected" { dismiss(); return }
+        if response == "selected" {
+            dismiss()
+            if fullscreen == .inFullscreen { browser.webView.window?.makeKeyAndOrderFront(nil) }
+            return
+        }
         if let response, let readout = try? JSONDecoder().decode(EpisodeReadout.self, from: Data(response.utf8)) {
-            if let index = readout.episodes.firstIndex(where: \.current) {
+            // A read-only list cannot replace a verified next episode.
+            if readout.episodes.contains(where: \.enabled),
+               let index = readout.episodes.firstIndex(where: \.current) {
                 let next = readout.episodes.dropFirst(index + 1).first.flatMap {
                     $0.enabled ? savedTitle(for: $0, season: readout.season) : nil
                 }

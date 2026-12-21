@@ -56,7 +56,7 @@ Velvet verifies the signed release information and the downloaded disk image bef
 
 ## Build and run
 
-Use **Xcode 27 with Swift 6.4**. The app has no third-party package dependencies. SwiftUI and AppKit power the Mac interface. Netflix handles sign-in, profiles, the catalogue and protected playback in a single WebKit view.
+Use **Xcode 27 with Swift 6.4**. The app has no third-party package dependencies. SwiftUI and AppKit power the Mac interface. Netflix handles sign-in, profiles and protected playback in WebKit. When you return to the original window during fullscreen video, a second WebKit view lets you browse Netflix with previews suspended.
 
 ```sh
 git clone https://github.com/Flexxkii/Velvet.git
