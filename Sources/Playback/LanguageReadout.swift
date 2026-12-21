@@ -37,20 +37,32 @@ package enum LanguageReadout {
             !video.ended && !video.error && !video.seeking && (action !== 'restore' || !video.paused) &&
             ![...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [data-uia="player-error"]')].some(visible);
         const shown = selector => [...document.querySelectorAll(selector)].filter(visible);
+        // Netflix's open lists scroll independently. The selected language
+        // can be outside the viewport while a window resize is settling.
+        const rendered = node => {
+            if (!node?.isConnected || !node.getClientRects().length ||
+                getComputedStyle(node).visibility !== 'visible') return false;
+            for (let parent = node; parent; parent = parent.parentElement) {
+                if (getComputedStyle(parent).opacity === '0') return false;
+            }
+            return true;
+        };
+        const enabled = node => rendered(node) &&
+            !node.closest(':disabled,[disabled],[inert],[aria-disabled="true"],[aria-hidden="true"]') &&
+            getComputedStyle(node).pointerEvents !== 'none';
         const usable = node => {
-            if (!node?.isConnected || !visible(node) ||
-                node.closest(':disabled,[disabled],[inert],[aria-disabled="true"],[aria-hidden="true"]') ||
-                getComputedStyle(node).pointerEvents === 'none') return false;
+            if (!enabled(node) || !visible(node)) return false;
             // A scrolled list can contain a laid-out row clipped behind another control.
             const rect = node.getBoundingClientRect();
             return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
         };
         const clean = text => text.normalize().trim().replace(/\s+/g, ' ').toLowerCase();
-        const name = node => clean(node.innerText || node.getAttribute('aria-label') || '');
+        const label = node => (node.innerText || node.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ');
+        const name = node => clean(label(node));
         const button = () => shown('\#(control)')[0];
         const rows = kind => {
-            const items = shown('[data-uia^="' + kind + '-item-"]');
-            if (items.length) return items;
+            const items = [...document.querySelectorAll('[data-uia^="' + kind + '-item-"]')].filter(rendered);
+            if (items.some(visible)) return items;
             // Also support the two visible, headed lists in the player menu.
             const title = kind === 'audio' ? 'audio' : 'subtitles';
             const headings = shown('h3');
@@ -59,15 +71,23 @@ package enum LanguageReadout {
             const list = heading.nextElementSibling;
             if (!list) return [];
             const entries = [...list.querySelectorAll('[role="menuitemradio"],[role="radio"],[role="option"],li')];
-            return (entries.length ? entries : [...list.children]).filter(visible);
+            const options = (entries.length ? entries : [...list.children]).filter(rendered);
+            return options.some(visible) ? options : [];
         };
         const open = () => rows('subtitle').length > 0 || rows('audio').length > 0;
         const checked = node => node.matches('[aria-checked="true"],[aria-selected="true"],[aria-current="true"],.selected,.track-list-item-selected') ||
-            [...node.querySelectorAll('[data-icon*="checkmark" i],[data-uia*="checkmark" i],svg[aria-label="Selected" i]')].some(visible);
+            [...node.querySelectorAll('[data-icon*="checkmark" i],[data-uia*="checkmark" i],svg[aria-label="Selected" i]')].some(rendered);
+        const available = kind => rows(kind).filter(row => enabled(row) && label(row) && label(row).length <= 120);
+        const selected = kind => {
+            const active = rows(kind).filter(checked);
+            return active.length === 1 && enabled(active[0]) ? label(active[0]) : '';
+        };
+        const original = /\[(?:original|origineel|originale|orijinal|oryginalny|originalversion|オリジナル)\]/i;
         const match = (items, value) => {
+            if (!value) return;
             const target = clean(value);
-            if (!target) return;
-            const plain = node => name(node).replace(/(\s+(\[original\]|\[cc\]|\(cc\)|\(5\.1\)|\(atmos\)))+$/i, '');
+            const plain = node => name(node).replace(original, '').trim()
+                .replace(/(\s+(\[cc\]|\(cc\)|\(5\.1\)|\(atmos\)))+$/i, '');
             return items.find(node => name(node) === target) || items.find(node => plain(node) === target);
         };
         const waitFor = async (test, limit = 400) => {
@@ -93,47 +113,81 @@ package enum LanguageReadout {
             return await waitFor(open);
         };
 
+        const select = async (kind, item) => {
+            if (!item || !active()) return '';
+            const target = label(item);
+            if (selected(kind) === target) return target;
+            if (!usable(item)) item.scrollIntoView({block:'nearest', behavior:'instant'});
+            if (!usable(item) || !active() || checked(item)) return '';
+            item.click();
+            // The Netflix menu may close after a choice. Re-read the current
+            // selection from the player, never infer success from the click.
+            await waitFor(() => !open() || selected(kind) === target);
+            if (active() && !open() && await reveal()) await waitFor(() => selected(kind) === target);
+            return target;
+        };
+
+        const alreadyOpen = open();
+        let leaveOpen = false;
         try {
-            const alreadyOpen = open();
             if (!active() || (action === 'restore' && alreadyOpen)) return false;
             if (!await reveal() || !active()) return false;
-            if (action === 'menu') return true;
-            if (action === 'restore' && audio) {
-                const item = match(rows('audio'), audio);
-                if (usable(item) && !checked(item)) item.click();
+            if (action === 'menu') { leaveOpen = true; return true; }
+            // Allow the two columns and their checkmarks to finish mounting.
+            // Never change a selection while waiting for the initial read.
+            if (action === 'list') {
+                await waitFor(() => selected('audio') && selected('subtitle'), 500);
+                if (!active() || !open()) return false;
             }
-            if (active() && (action === 'toggle' || subtitles)) {
-                if (!await reveal() || !active()) return false;
-                const items = rows('subtitle');
-                let item = match(items, subtitles);
-                if (action === 'toggle') {
-                    const off = items.find(row => /^(off|uit|aus|désactivé|desactivado|desativado|disattivati|kapalı)$/.test(name(row)));
-                    const selected = items.filter(checked);
-                    // Leave the menu available for a manual choice if Netflix
-                    // doesn't expose a single unambiguous selection.
-                    if (!off || selected.length !== 1) return false;
-                    if (selected[0] === off) {
-                        const options = items.filter(row => row !== off && usable(row));
-                        const last = video.iNetflixLastSubtitle;
-                        item = match(options, last?.path === expectedPath ? last.name : '') ||
-                            match(options, subtitles) || options[0];
-                    } else {
-                        video.iNetflixLastSubtitle = {path: expectedPath, name: name(selected[0])};
-                        item = off;
-                    }
-                    if (!usable(item)) return false;
+            const prefs = typeof preferences === 'object' ? preferences : {};
+            let wantedAudio = '', wantedSubtitles = '';
+            if (action === 'restore' || action === 'apply') {
+                const items = available('audio');
+                const item = action === 'apply' ? items.find(row => label(row) === audio) :
+                    match(items, prefs.seriesAudio) ||
+                    (prefs.original && items.find(row => original.test(name(row)) && !/ [-–—] /.test(name(row)))) ||
+                    match(items, audio) || match(items, prefs.fallbackAudio);
+                wantedAudio = await select('audio', item);
+            }
+            if (!active() || !open()) return false;
+            const items = available('subtitle');
+            if (action === 'toggle') {
+                const off = items.find(row => /^(off|uit|aus|désactivé|desactivado|desativado|disattivati|kapalı)$/.test(name(row)));
+                const current = selected('subtitle');
+                if (!off || !current) { leaveOpen = true; return false; }
+                let item = off;
+                if (current === label(off)) {
+                    const options = items.filter(row => row !== off);
+                    const last = video.iNetflixLastSubtitle;
+                    item = match(options, last?.path === expectedPath ? last.name : '') ||
+                        match(options, prefs.seriesSubtitles) || match(options, subtitles) ||
+                        match(options, prefs.fallbackSubtitles) || options[0];
+                } else {
+                    video.iNetflixLastSubtitle = {path: expectedPath, name: current};
                 }
-                if (usable(item) && !checked(item)) item.click();
+                wantedSubtitles = await select('subtitle', item);
+            } else if (action === 'restore' || action === 'apply') {
+                const item = action === 'apply' ? items.find(row => label(row) === subtitles) :
+                    match(items, prefs.seriesSubtitles) || match(items, subtitles) || match(items, prefs.fallbackSubtitles);
+                wantedSubtitles = await select('subtitle', item);
             }
-            if (!alreadyOpen && active() && open()) {
+            if (!active() || !open()) return false;
+            const currentAudio = selected('audio'), currentSubtitles = selected('subtitle');
+            return {
+                audio: [...new Set(available('audio').map(label))],
+                subtitles: [...new Set(available('subtitle').map(label))],
+                currentAudio, currentSubtitles,
+                verifiedAudio: wantedAudio === currentAudio ? currentAudio : '',
+                verifiedSubtitles: wantedSubtitles === currentSubtitles ? currentSubtitles : ''
+            };
+        } finally {
+            if (!alreadyOpen && !leaveOpen && active() && open()) {
                 const control = button();
                 if (usable(control)) {
                     control.dispatchEvent(new MouseEvent('mouseout', {bubbles: true, relatedTarget: video, view: window}));
                     if (open() && active() && !document.fullscreenElement) key(control, 'Escape', 27);
                 }
             }
-            return true;
-        } finally {
             listener.abort();
         }
         """#

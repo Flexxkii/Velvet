@@ -2,146 +2,330 @@ import Playback
 import SwiftUI
 import WebKit
 
-enum LibrarySection: String, CaseIterable {
-    case watching = "Continue Watching"
-    case bookmarks = "Bookmarks"
-    case recent = "Recently Watched"
+enum LibrarySection: Hashable {
+    case watching, queue, favourites, bookmarks, recent, collection(UUID)
+    static let allCases: [Self] = [.watching, .queue, .favourites, .bookmarks, .recent]
+
+    var rawValue: String {
+        switch self {
+        case .watching: "Continue Watching"
+        case .queue: "Up Next"
+        case .favourites: "Favourites"
+        case .bookmarks: "Bookmarks"
+        case .recent: "Recently Watched"
+        case .collection: "Collection"
+        }
+    }
 
     var icon: String {
         switch self {
         case .watching: "play.circle"
+        case .queue: "text.line.first.and.arrowtriangle.forward"
+        case .favourites: "heart"
         case .bookmarks: "bookmark"
         case .recent: "clock.arrow.circlepath"
+        case .collection: "folder"
+        }
+    }
+}
+
+extension WatchHistory {
+    var folders: [String] { Set(bookmarks.compactMap(\.folder).filter { !$0.isEmpty }).sorted() }
+
+    func play(_ item: SavedTitle, in browser: Browser) {
+        if let latest = titles.first(where: { $0.id == item.id }) { browser.resume(latest) }
+        else { browser.play(item) }
+    }
+}
+
+private struct Entry: Identifiable {
+    let title: SavedTitle
+    var scene: SceneBookmark?
+    var progress: RecentTitle?
+    var id: String { scene?.id.uuidString ?? title.id }
+    var name: String { scene?.name ?? progress?.name ?? title.name }
+    var detail: String {
+        if let scene { return "\(scene.item.point.timestamp) · \(title.name)" }
+        return progress?.remaining ?? "Play on Netflix"
+    }
+    var remaining: Double { progress.map { $0.point.duration - $0.point.position } ?? .infinity }
+
+    func matches(_ query: String) -> Bool {
+        let text = [name, title.name, scene?.folder, scene?.notes].compactMap { $0 }.joined(separator: " ")
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains(String($0)) }
+    }
+}
+
+struct LibraryActions: View {
+    @ObservedObject var history: WatchHistory
+    let item: SavedTitle
+
+    var body: some View {
+        action(.queue, "Add to Up Next", "Remove from Up Next")
+        action(.favourites, "Add to Favourites", "Remove from Favourites")
+        if !history.personal.collections.isEmpty {
+            Menu("Collections", systemImage: "folder") {
+                ForEach(history.personal.collections) { collection in
+                    let section = LibrarySection.collection(collection.id)
+                    Toggle(collection.name, isOn: Binding(get: { contains(section) },
+                                                          set: { _ in history.toggle(item, in: section) }))
+                }
+            }
         }
     }
 
-    var sheet: AppSheet {
-        switch self {
-        case .watching: .library
-        case .bookmarks: .bookmarks
-        case .recent: .recent
-        }
+    private func contains(_ section: LibrarySection) -> Bool {
+        history.personal.items(in: section).contains { $0.id == item.id }
+    }
+
+    private func action(_ section: LibrarySection, _ add: String, _ remove: String) -> some View {
+        Button(contains(section) ? remove : add, systemImage: section.icon) { history.toggle(item, in: section) }
     }
 }
 
 struct Library: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
-    @State var section: LibrarySection
+    let section: LibrarySection
     @State private var editing: SceneBookmark?
-    @Environment(\.dismiss) private var dismiss
+    @State private var renaming: TitleCollection?
+    @State private var deleting = false
+    @State private var query = ""
+    @State private var folder = ""
+    @State private var sort = Sort.saved
+    @AppStorage("libraryList") private var list = false
     @AppStorage("rememberTitles") private var remember = true
+    @AppStorage("playQueue") private var autoPlay = false
+    private enum Sort: String, CaseIterable {
+        case saved = "Default Order", title = "Title", time = "Time Remaining"
+    }
 
-    private var titles: [RecentTitle] { section == .recent ? history.titles : history.unfinished }
+    private var collection: TitleCollection? {
+        guard case .collection(let id) = section else { return nil }
+        return history.personal.collections.first { $0.id == id }
+    }
+
+    private var entries: [Entry] {
+        let items: [Entry]
+        switch section {
+        case .recent, .watching:
+            items = (section == .recent ? history.titles : history.unfinished).map {
+                Entry(title: SavedTitle($0), progress: $0)
+            }
+        case .bookmarks:
+            items = history.bookmarks.filter { folder.isEmpty || $0.folder == folder }.map {
+                Entry(title: SavedTitle($0.item), scene: $0, progress: $0.item)
+            }
+        default:
+            items = history.personal.items(in: section).map { title in
+                Entry(title: title, progress: history.titles.first { $0.id == title.id })
+            }
+        }
+        let filtered = items.filter { $0.matches(query) }
+        switch sort {
+        case .saved: return filtered
+        case .title: return filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .time: return filtered.sorted { $0.remaining < $1.remaining }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Library").font(.title2.bold())
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            .padding(.bottom, 14)
-            Picker("Library", selection: $section) {
-                ForEach(LibrarySection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden().pickerStyle(.segmented)
-            .padding(.bottom, 14)
+            header.padding(.horizontal, 24).padding(.vertical, 16)
             Divider()
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            content(entries).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(20)
-        .frame(width: 566, height: 414)
-        .sheet(item: $editing) { scene in
-            SceneEditor(history: history, scene: scene, editing: true)
-        }
-        .onChange(of: history.profileKey) { editing = nil }
+        .background(.background)
+        .sheet(item: $editing) { SceneEditor(history: history, scene: $0, editing: true) }
+        .sheet(item: $renaming) { CollectionEditor(browser: browser, history: history, collection: $0) }
+        .onChange(of: history.profileKey) { editing = nil; renaming = nil; query = ""; folder = ""; deleting = false }
+        .onChange(of: history.folders) { if !history.folders.contains(folder) { folder = "" } }
+        .confirmationDialog("Delete this collection?", isPresented: $deleting) {
+            Button("Delete Collection", role: .destructive) {
+                guard let id = collection?.id else { return }
+                history.edit { $0.collections.removeAll { $0.id == id } }
+                browser.showLibrary(.favourites)
+            }
+        } message: { Text("Titles stay in your other collections and on Netflix.") }
     }
 
-    @ViewBuilder private var content: some View {
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Text(collection?.name ?? section.rawValue).font(.largeTitle.bold()).lineLimit(1)
+                Spacer()
+                if section == .queue {
+                    Toggle("Autoplay", isOn: $autoPlay).toggleStyle(.switch).controlSize(.small)
+                        .help("Play the next queued title automatically when playback ends")
+                    Button("Add Link…", systemImage: "plus") { browser.sheet = .addQueue }.disabled(!history.recognized)
+                } else if let collection {
+                    Menu("Manage Collection", systemImage: "ellipsis.circle") {
+                        Button("Rename…") { renaming = collection }
+                        Button("Delete Collection…", role: .destructive) { deleting = true }
+                    }.fixedSize()
+                }
+            }
+            HStack(spacing: 12) {
+                TextField(section == .bookmarks ? "Search scenes, titles and notes" : "Search titles", text: $query)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 340)
+                if section == .bookmarks && !history.folders.isEmpty {
+                    Picker("Folder", selection: $folder) {
+                        Text("All Folders").tag("")
+                        ForEach(history.folders, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().frame(maxWidth: 155)
+                }
+                Spacer(minLength: 0)
+                if section == .queue {
+                    if history.personal.queue.count > 1 {
+                        Text(query.isEmpty ? "Drag to reorder" : "Clear search to reorder").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Picker("Sort", selection: $sort) {
+                        ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().fixedSize()
+                    Picker("Layout", selection: $list) {
+                        Image(systemName: "square.grid.2x2").accessibilityLabel("Grid").tag(false)
+                        Image(systemName: "list.bullet").accessibilityLabel("List").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ items: [Entry]) -> some View {
         if !history.recognized && browser.loading {
             ProgressView("Loading Netflix…")
         } else if !history.recognized {
-            placeholder("Choose your profile", "Visit Netflix Home so iNetflix can identify the current profile.")
-        } else if section == .bookmarks {
-            if history.bookmarks.isEmpty {
-                placeholder("No bookmarks yet", "Press ⌘B while watching to save a scene on this Mac.")
+            ContentUnavailableView {
+                Label("Choose your profile", systemImage: "person.crop.circle")
+            } description: { Text("Open Netflix Home to confirm the active profile.") }
+            actions: { Button("Netflix Home") { browser.open(.home) } }
+        } else if items.isEmpty {
+            if !query.isEmpty || !folder.isEmpty {
+                ContentUnavailableView.search(text: query.isEmpty ? folder : query)
             } else {
-                List(history.bookmarks) { scene in
-                    row(item: scene.item, scene: scene)
-                }.listStyle(.plain)
+                ContentUnavailableView("No titles here yet", systemImage: section.icon, description: Text(hint))
             }
-        } else if !remember {
-            placeholder("History is off", "Turn on local watch history in Settings → Advanced.")
-        } else if titles.isEmpty {
-            placeholder("Nothing here yet", "Titles you play on this Mac appear here.")
+        } else if list || section == .queue {
+            rows(items)
         } else {
-            List(titles) { item in row(item: item) }.listStyle(.plain)
+            grid(items)
         }
     }
 
-    private func placeholder(_ title: String, _ detail: String) -> some View {
-        ContentUnavailableView {
-            Label(title, systemImage: section.icon)
-        } description: { Text(detail) }
+    private func rows(_ items: [Entry]) -> some View {
+        List {
+            ForEach(items) { entry in
+                HStack(spacing: 16) {
+                    if section == .queue {
+                        Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }
+                    Button { play(entry) } label: {
+                        HStack(spacing: 16) {
+                            artwork(entry).frame(width: 132)
+                            labels(entry)
+                            Spacer()
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    menu(entry)
+                }
+                .moveDisabled(section != .queue || !query.isEmpty)
+                .padding(.vertical, 6).contextMenu { actions(entry) }
+            }
+            .onMove { offsets, target in
+                if section == .queue && query.isEmpty { history.moveQueue(from: offsets, to: target) }
+            }
+        }.listStyle(.inset)
     }
 
-    private func row(item: RecentTitle, scene: SceneBookmark? = nil) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                dismiss()
-                if let scene { browser.open(scene: scene) } else { browser.resume(item) }
-            } label: {
-                HStack(spacing: 14) {
-                    let artwork = item.artwork ?? history.titles.first(where: { $0.id == item.id })?.artwork
-                    AsyncImage(url: RecentTitle.imageURL(artwork?.absoluteString)) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        ZStack {
-                            Rectangle().fill(.quaternary)
-                            Image(systemName: scene == nil ? "play.circle.fill" : "bookmark.fill")
-                                .font(.title).foregroundStyle(.secondary)
+    private func grid(_ items: [Entry]) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 218, maximum: 360), spacing: 20)],
+                      alignment: .leading, spacing: 24) {
+                ForEach(items) { entry in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button { play(entry) } label: { artwork(entry) }
+                            .buttonStyle(.plain).accessibilityLabel("Play \(entry.name)")
+                        HStack(alignment: .top) {
+                            labels(entry)
+                            Spacer()
+                            menu(entry)
                         }
-                    }
-                    .frame(width: 92, height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(scene?.name ?? item.name).font(.headline).lineLimit(1)
-                        if let scene {
-                            Text("\(item.point.timestamp) · \(scene.item.name)")
-                                .foregroundStyle(.secondary).lineLimit(2)
-                        } else {
-                            ProgressView(value: item.completed == true ? item.point.duration : item.point.position,
-                                         total: item.point.duration)
-                                .controlSize(.small)
-                            Text(item.remaining).foregroundStyle(.secondary).font(.callout)
-                        }
-                    }
-                    Spacer()
+                    }.contextMenu { actions(entry) }
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(scene == nil ? "Open \(item.name)" : "Go to \(item.point.timestamp)")
-            Menu {
-                if let scene {
-                    Button("Rename…", systemImage: "pencil") { editing = scene }
-                    Button("Delete Bookmark", systemImage: "trash", role: .destructive) {
-                        history.updateBookmark(scene, remove: true)
-                    }
-                } else {
-                    Button("Remove from Local History", systemImage: "minus.circle", role: .destructive) {
-                        history.remove(item, watching: browser.requestedPath)
-                    }
-                }
-            } label: {
-                Label("More options for \(scene?.name ?? item.name)", systemImage: "ellipsis.circle")
-                    .labelStyle(.iconOnly)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }.padding(24)
         }
-        .padding(.vertical, 7)
+    }
+
+    private var hint: String {
+        switch section {
+        case .queue: "Add a Netflix watch link or queue a title from your library."
+        case .bookmarks: "Press ⌘B during playback to save a scene."
+        case .favourites, .collection: "Use the ••• menu on a title to save it here."
+        default: remember ? "Titles you play on this Mac appear here." : "Turn on watch history in Settings → Advanced."
+        }
+    }
+
+    private func artwork(_ entry: Entry) -> some View {
+        let image = entry.title.artwork ?? history.titles.first { $0.id == entry.title.id }?.artwork
+        return Rectangle().fill(.quaternary).aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                AsyncImage(url: RecentTitle.imageURL(image?.absoluteString)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    ZStack {
+                        LinearGradient(colors: [.indigo.opacity(0.35), .black.opacity(0.55)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        Image(systemName: "play.circle").font(.largeTitle).foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let title = entry.progress {
+                    ProgressView(value: title.completed == true ? 1 : title.point.position / title.point.duration)
+                        .progressViewStyle(.linear).controlSize(.small).padding(.horizontal, 9).padding(.bottom, 6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
+    }
+
+    private func labels(_ entry: Entry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(entry.name).font(.headline).lineLimit(2)
+            Text(entry.detail).foregroundStyle(.secondary).lineLimit(2)
+            if let scene = entry.scene {
+                if let folder = scene.folder, !folder.isEmpty { Label(folder, systemImage: "folder").font(.caption) }
+                if let notes = scene.notes, !notes.isEmpty { Text(notes).font(.callout).lineLimit(2) }
+            }
+        }
+    }
+
+    private func play(_ entry: Entry) {
+        if let scene = entry.scene { browser.open(scene: scene) }
+        else { history.play(entry.title, in: browser) }
+    }
+
+    private func menu(_ entry: Entry) -> some View {
+        Menu { actions(entry) } label: {
+            Label("More options for \(entry.name)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+
+    @ViewBuilder private func actions(_ entry: Entry) -> some View {
+        Button("Play", systemImage: "play") { play(entry) }
+        LibraryActions(history: history, item: entry.title)
+        if let scene = entry.scene {
+            Button("Edit Bookmark…", systemImage: "pencil") { editing = scene }
+            Button("Delete Bookmark", role: .destructive) { history.updateBookmark(scene, remove: true) }
+        } else if section == .watching || section == .recent, let title = entry.progress {
+            Button("Remove from Local History", role: .destructive) {
+                history.remove(title, watching: browser.requestedPath)
+            }
+        } else if section == .queue, let index = history.personal.queue.firstIndex(where: { $0.id == entry.id }) {
+            Button("Move Up") { history.moveQueue(from: [index], to: index - 1) }.disabled(index == 0)
+            Button("Move Down") { history.moveQueue(from: [index], to: index + 2) }
+                .disabled(index + 1 == history.personal.queue.count)
+        }
     }
 }
 
@@ -184,7 +368,7 @@ struct AddBookmark: View {
                   let point = ResumePoint(path: path, position: sample.position, duration: sample.duration),
                   let name = session.title ?? sample.title ?? history.titles.first(where: { $0.id == path })?.name
             else { failed = true; return }
-            scene = SceneBookmark(item: RecentTitle(name: name, point: point,
+            scene = SceneBookmark(item: RecentTitle(name: String(name.prefix(180)), point: point,
                                   artwork: RecentTitle.imageURL(data["artwork"])), name: "")
         }
     }
@@ -199,7 +383,7 @@ private struct SceneEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label(editing ? "Rename Bookmark" : "Add Bookmark", systemImage: "bookmark.fill")
+            Label(editing ? "Edit Bookmark" : "Add Bookmark", systemImage: "bookmark.fill")
                 .font(.title2.bold())
             Text("\(scene.item.point.timestamp) · \(scene.item.name)")
                 .foregroundStyle(.secondary).lineLimit(2)
@@ -207,11 +391,24 @@ private struct SceneEditor: View {
                 .textFieldStyle(.roundedBorder).focused($focused)
                 .accessibilityLabel("Bookmark name")
             HStack {
+                TextField("Folder (optional)", text: Binding(get: { scene.folder ?? "" }, set: { scene.folder = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                if !history.folders.isEmpty {
+                    Menu("Choose Folder") {
+                        ForEach(history.folders, id: \.self) { folder in Button(folder) { scene.folder = folder } }
+                    }.fixedSize()
+                }
+            }
+            TextField("Notes", text: Binding(get: { scene.notes ?? "" }, set: { scene.notes = $0 }), axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(3...7)
+            HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
                     let name = scene.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     scene.name = name.isEmpty ? "Scene at \(scene.item.point.timestamp)" : String(name.prefix(120))
+                    scene.folder = scene.folder.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
+                    scene.notes = scene.notes.map { String($0.prefix(2000)) }
                     history.updateBookmark(scene)
                     dismiss()
                 }

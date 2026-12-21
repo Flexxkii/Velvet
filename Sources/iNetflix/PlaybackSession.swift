@@ -30,7 +30,42 @@ final class PlaybackSession: ObservableObject {
     }
 
     private var recovery = PlaybackRecovery()
-    private var budget = RetryBudget()
+    var budget = RetryBudget()
+    private(set) var lastPlayerResponse: ContinuousClock.Instant?
+    private(set) var playerBlocked = false
+    @Published private(set) var nextOffer: QueuePlayback.Offer?
+    private var queue = QueuePlayback()
+    private var playbackProfile: String?
+    private var awaitingPlayback = true
+
+    func cancelQueue() {
+        queue.cancel()
+        nextOffer = nil
+    }
+
+    func playNext(_ offer: QueuePlayback.Offer, browser: Browser, recent: WatchHistory, timer: SleepTimer) {
+        guard offer == queue.offer, offer.profile == recent.profileKey, offer.profile == playbackProfile,
+              offer.path == browser.requestedPath, offer.item == recent.personal.next(after: offer.path),
+              !timer.endsWithEpisode, !system.isLocked, !offline, browser.canShowInfo, !browser.loading,
+              browser.sheet == nil, !browser.transportPaused else { return }
+        cancelQueue()
+        recent.play(offer.item, in: browser)
+    }
+
+    private func observeQueue(browser: Browser, recent: WatchHistory, timer: SleepTimer, path: String,
+                              postplay: Bool, allowed: Bool) -> Bool {
+        let next = recent.personal.next(after: path)
+        let auto = UserDefaults.standard.bool(forKey: "playQueue")
+        let remaining = reading.duration.flatMap { duration in reading.position.map { duration - $0 } }
+        let ready = allowed && !browser.transportPaused && !timer.endsWithEpisode &&
+            (timer.remainingMinutes ?? 2) > 1 && recent.profileKey == playbackProfile
+        let due = queue.observe(path: path, profile: playbackProfile, next: next, state: reading.state,
+                                remaining: remaining, postplay: postplay, allowed: ready, automatic: auto,
+                                now: ProcessInfo.processInfo.systemUptime)
+        if let due { playNext(due, browser: browser, recent: recent, timer: timer) }
+        if nextOffer != queue.offer { nextOffer = queue.offer }
+        return next != nil && auto
+    }
     private var lastPoint: ResumePoint?
     private var interruptedPath: String?
     private var reconnecting = false
@@ -38,7 +73,7 @@ final class PlaybackSession: ObservableObject {
     private let media = NowPlaying()
     let system = SystemEvents()
     private var current: Monitor?
-    private var pauseOnStart = false
+    private(set) var pauseOnStart = false
     private var starting = true
     private var postplay: (path: String, profile: String, time: TimeInterval)?
 
@@ -62,6 +97,7 @@ final class PlaybackSession: ObservableObject {
         offline = false
         interruptedPath = nil
         timer.onExpire = { [weak self, weak browser] in
+            self?.cancelQueue()
             if let browser { self?.pause(browser) }
         }
         system.start { [weak self, weak browser, weak controls] event in
@@ -113,27 +149,34 @@ final class PlaybackSession: ObservableObject {
             recent.save()
             clear()
             pauseOnStart = waiting
-            if request.path != nil { history = QualityHistory(startedAt: ProcessInfo.processInfo.systemUptime) }
+            playbackProfile = recent.profileKey
+            if request.path != nil { history = history.nextSession(startedAt: ProcessInfo.processInfo.systemUptime) }
         }
         current = request
         timer.observe(path: request.path)
         guard let path = request.path else { return }
         if !request.nowPlaying { media.clear() }
-        let script = PlayerReadout.script(includeDiagnostics: request.details, includeSession: true)
+        guard path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil else { return }
+        // A provisional navigation may still have the outgoing title in the page.
+        let readout = PlayerReadout.script(includeDiagnostics: request.details, includeSession: true)
+        let script = "location.pathname === '\(path)' ? (\(readout)) : null"
         while !Task.isCancelled {
             if browser.failedPlayer {
                 media.clear()
                 system.setPlaying(false)
-                let available = reconnecting && !offline && !controls.minimized && !system.isLocked
+                let available = reconnecting && browser.library == nil && browser.sheet == nil && !offline && !controls.minimized && !system.isLocked
                 updateRetry(stalled: available, reason: "Connection restored", automatic: true, browser: browser)
             } else {
                 let result = try? await browser.webView.evaluateJavaScript(
                     script, in: nil, contentWorld: .defaultClient) as? [String: String]
                 guard !Task.isCancelled, browser.url?.path == path, browser.document == request.document else { return }
+                if result != nil { lastPlayerResponse = .now }
                 let data = result ?? [:]
                 let sample = Reading(data)
                 let locked = system.isLocked && (UserDefaults.standard.object(forKey: "pauseWhenLocked") as? Bool ?? true)
-                let blocked = data["blocked"] != nil || controls.minimized || locked
+                let blocked = data["blocked"] != nil || controls.minimized || locked || browser.library != nil
+                playerBlocked = blocked
+                browser.observeTransport(sample)
                 if sample.playingVideo && sample.position != lastPoint?.position { mediaErrorDismissed = false }
                 if offline && sample.state == "Paused" { interruptedPath = nil }
                 if sample.playingVideo {
@@ -153,6 +196,11 @@ final class PlaybackSession: ObservableObject {
                 let armed = sample.playingVideo || sample.state == "Buffering" || data["seeking"] != nil
                 system.setPlaying(sample.playingVideo && !blocked, monitorAudio: armed)
                 timer.observe(path: path, state: data["state"], position: sample.position, duration: sample.duration)
+                if awaitingPlayback && sample.playingVideo && !blocked && !browser.loading &&
+                    !browser.transportPaused && !system.isLocked && playbackProfile == recent.profileKey {
+                    recent.beginPlayback(path)
+                    awaitingPlayback = false
+                }
                 if pending && starting && !blocked && !pauseOnStart && !system.isLocked && !browser.loading &&
                     browser.sheet == nil && controls.window?.isKeyWindow == true {
                     browser.startRequestedTitleIfPaused(sample)
@@ -160,13 +208,18 @@ final class PlaybackSession: ObservableObject {
                 let ready = !blocked && !browser.loading && !browser.applyingPosition(to: sample)
                 let canAct = ready && sample.playingVideo && browser.sheet == nil && !system.isLocked &&
                     browser.canShowInfo && !controls.showingInfo && !controls.miniPlayer && !offline
-                if canAct { languages.restoreIfNeeded(browser: browser, profileKey: recent.profileKey) }
+                if canAct { languages.restoreIfNeeded(browser: browser, profileKey: recent.profileKey, title: title) }
                 if data["cue"] == PlayerCue.next.rawValue, sample.playingVideo, let profile = recent.profileKey {
                     postplay = (path, profile, ProcessInfo.processInfo.systemUptime)
                 } else if sample.playingVideo && !browser.loading { postplay = nil }
+                let hasQueue = observeQueue(browser: browser, recent: recent, timer: timer, path: path,
+                    postplay: data["cue"] == PlayerCue.next.rawValue,
+                    allowed: ready && browser.sheet == nil && browser.canShowInfo && !controls.showingInfo &&
+                        !offline && !system.isLocked && !pauseOnStart && retryMessage == nil &&
+                        controls.window?.isKeyWindow == true)
                 if let cue = automation.observe(data["cue"].flatMap(PlayerCue.init), at: ProcessInfo.processInfo.systemUptime,
                                                 allowed: canAct && controls.window?.isKeyWindow == true && retryMessage == nil,
-                                                endsWithEpisode: timer.endsWithEpisode) {
+                                                endsWithEpisode: timer.endsWithEpisode || hasQueue) {
                     browser.webView.callAsyncJavaScript(PlayerCue.confirm, arguments: [
                         "expectedPath": path, "kind": cue.rawValue
                     ], in: nil, in: .defaultClient, completionHandler: nil)
@@ -246,7 +299,13 @@ final class PlaybackSession: ObservableObject {
         retryMessage = nil
         title = nil
         reading = Reading()
-        history = QualityHistory()
+        history = history.nextSession()
+        playerBlocked = false
+        lastPlayerResponse = nil
+        playbackProfile = nil
+        awaitingPlayback = true
+        queue = QueuePlayback()
+        nextOffer = nil
     }
 }
 

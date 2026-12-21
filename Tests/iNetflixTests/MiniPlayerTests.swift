@@ -3,6 +3,39 @@ import Testing
 @testable import iNetflix
 
 struct MiniPlayerTests {
+    @Test func timelineOnlyOffersValidPlaybackRanges() throws {
+        var sample = ["state": "Paused", "position": "0", "duration": "3601.5"]
+        let timeline = try #require(PlaybackTimeline(Reading(sample)))
+        #expect(timeline.position == 0)
+        #expect(timeline.destination(-10) == 0)
+        #expect(timeline.destination(127.5) == 127.5)
+        #expect(timeline.destination(3601.5) == 3600.5)
+        #expect(timeline.destination(4000) < timeline.duration)
+        for duration in ["0", "NaN", "Infinity", "604801", "1e25"] {
+            sample["duration"] = duration
+            #expect(PlaybackTimeline(Reading(sample)) == nil)
+        }
+        sample["duration"] = "120"
+        sample["position"] = "121"
+        #expect(PlaybackTimeline(Reading(sample)) == nil)
+        sample["position"] = nil
+        #expect(PlaybackTimeline(Reading(sample)) == nil)
+        sample["position"] = "120"
+        sample["state"] = "Ended"
+        #expect(PlaybackTimeline(Reading(sample)) == nil)
+    }
+
+    @Test func onlyVideoDoubleClickRestoresOnRelease() {
+        var clicks = MiniPlayerClicks()
+        #expect(clicks.down(count: 1, overVideo: true) == .pass)
+        #expect(clicks.up() == .pass)
+        #expect(clicks.down(count: 2, overVideo: true) == .consume)
+        #expect(clicks.up() == .restore)
+        #expect(clicks.up() == .pass)
+        #expect(clicks.down(count: 2, overVideo: false) == .pass)
+        #expect(clicks.up() == .pass)
+    }
+
     @Test func videoAspectAndFallback() {
         #expect(MiniPlayerLayout.aspect(width: nil, height: 720) == nil)
         #expect(MiniPlayerLayout.aspect(width: 1280, height: 0) == nil)

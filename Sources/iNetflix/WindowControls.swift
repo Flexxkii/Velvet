@@ -8,11 +8,13 @@ final class WindowControls: NSObject, ObservableObject {
     @Published var searchRequested = false
     @Published private(set) var miniPlayer = false
     @Published private(set) var fullScreen = false
+    @Published private(set) var cinemaMode = false
     @Published private(set) var minimized = false
     private(set) weak var window: NSWindow?
 
     private let defaults: UserDefaults
     private var beforePlayback: NavigationSplitViewVisibility?
+    private var beforeCinema: NavigationSplitViewVisibility?
     private var beforeMini: NavigationSplitViewVisibility?
     private var changingSize = false
     private var miniLayout = MiniPlayerLayout()
@@ -37,6 +39,8 @@ final class WindowControls: NSObject, ObservableObject {
         guard self.window !== window else { return }
         pendingSnap?.cancel()
         miniStyle = nil
+        cinemaMode = false
+        restoreCinemaSidebar()
         let center = NotificationCenter.default
         center.removeObserver(self)
         self.window = window
@@ -58,7 +62,8 @@ final class WindowControls: NSObject, ObservableObject {
             fullScreen = true
         case NSWindow.didExitFullScreenNotification:
             fullScreen = false
-            if changingSize { applyFrame() }
+            if cinemaMode { finishCinema() }
+            else if changingSize { applyFrame() }
         case NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification:
             minimized = window.isMiniaturized
         case NSWindow.didMoveNotification where miniPlayer && !changingSize && !window.inLiveResize:
@@ -73,7 +78,7 @@ final class WindowControls: NSObject, ObservableObject {
     }
 
     func saveFrame() {
-        guard let window, !fullScreen, !changingSize, !window.isMiniaturized,
+        guard let window, !fullScreen, !cinemaMode, !changingSize, !window.isMiniaturized,
               !window.styleMask.contains(.fullScreen), window.frame.width >= minimum.width,
               window.frame.height >= minimum.height else { return }
         defaults.set(NSStringFromRect(window.frame), forKey: frameKey)
@@ -89,6 +94,35 @@ final class WindowControls: NSObject, ObservableObject {
         let h = min(screen.height, max(frame.height, minimum.height))
         return NSRect(x: max(screen.minX, min(frame.minX, screen.maxX - w)),
                       y: max(screen.minY, min(frame.minY, screen.maxY - h)), width: w, height: h)
+    }
+
+    // Keep temporary display moves out of the regular and Mini Player frame
+    // preferences. AppKit restores the frame on the *destination* display.
+    func prepareCinema(on display: NSRect?) {
+        guard let window, !miniPlayer, !fullScreen, !cinemaMode, !changingSize else { return }
+        saveFrame()
+        cinemaMode = true
+        beforeCinema = columns
+        columns = .detailOnly
+        guard let display, display != window.screen?.visibleFrame else { return }
+        let frame = window.frame
+        let centered = NSRect(x: display.midX - frame.width / 2, y: display.midY - frame.height / 2,
+                              width: frame.width, height: frame.height).integral
+        window.setFrame(Self.fitted(centered, minimum: minimum, screen: display), display: true)
+    }
+
+    func finishCinema() {
+        guard cinemaMode, window?.styleMask.contains(.fullScreen) == false else { return }
+        fullScreen = false
+        cinemaMode = false
+        restoreCinemaSidebar()
+        applyFrame()
+    }
+
+    private func restoreCinemaSidebar() {
+        guard let previous = beforeCinema else { return }
+        beforeCinema = nil
+        columns = previous
     }
 
     // Resize the same window and web view. The split view needs one layout
@@ -160,7 +194,7 @@ final class WindowControls: NSObject, ObservableObject {
     }
 
     func toggleMiniPlayer() {
-        guard !fullScreen || miniPlayer else { return }
+        guard (!fullScreen && !cinemaMode) || miniPlayer else { return }
         pendingSnap?.cancel()
         saveFrame()
         changingSize = true
@@ -183,7 +217,7 @@ final class WindowControls: NSObject, ObservableObject {
             toggleMiniPlayer()
             columns = .all
         }
-        if (!whileWatching || beforePlayback == nil) && !miniPlayer {
+        if (!whileWatching || beforePlayback == nil) && beforeCinema == nil && !miniPlayer {
             defaults.set(columns == .detailOnly, forKey: "sidebarCollapsed")
         }
     }
@@ -204,6 +238,7 @@ final class WindowControls: NSObject, ObservableObject {
     func playerChanged(active: Bool, hideSidebar: Bool) {
         showingInfo = false
         if !active && miniPlayer { toggleMiniPlayer() }
+        if !active { restoreCinemaSidebar() }
         if active, hideSidebar {
             beforePlayback = columns
             columns = .detailOnly

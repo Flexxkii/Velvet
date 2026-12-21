@@ -84,6 +84,12 @@ struct Reading: Equatable {
         return stats?.isDolbyVision == true ? "\(quality) · Dolby Vision" : quality
     }
 
+    var overlayQuality: String? {
+        guard let resolution, let toolbarQuality else { return nil }
+        let bitrate = stats?.videoKbps.map { megabits(Double($0)) }
+        return [resolution, toolbarQuality, bitrate].compactMap { $0 }.joined(separator: " · ")
+    }
+
     // Restrict profile fields by codec family. A recognized prefix alone
     // must not allow an arbitrary hexadecimal identifier into a report.
     private static func knownVideoCodec(_ value: String) -> Bool {
@@ -125,6 +131,7 @@ struct Reading: Equatable {
 /// One point per poll. A missing measurement leaves an empty slot in the chart.
 struct QualityHistory: Equatable {
     struct Sample: Equatable {
+        let time: TimeInterval
         let width: Int?
         let height: Int?
         let videoKbps: Int?
@@ -132,8 +139,37 @@ struct QualityHistory: Equatable {
         let droppedFrames: Int?
     }
 
+    /// Only these anonymous aggregates survive the next player navigation.
+    struct Summary: Equatable {
+        let stability: Int?
+        let peakWidth: Int?
+        let confirmedDolbyVision: Bool
+        let averageKbps: Double?
+        let peakKbps: Int?
+        let timeTo4K: TimeInterval?
+        let rebuffers: Int
+
+        var rows: [(name: String, value: String)] {
+            [
+                ("Stability", stability.map { "\($0)/100" } ?? "—"),
+                ("Peak width", peakWidth.map { "\($0.formatted()) px" } ?? "—"),
+                ("Confirmed format", confirmedDolbyVision ? "Dolby Vision" : "—"),
+                ("Time to 4K", timeTo4K.map { $0.formatted(.number.precision(.fractionLength(0...1))) + " s" } ?? "—"),
+                ("Avg. bitrate", averageKbps.map(megabits) ?? "—"),
+                ("Peak bitrate", peakKbps.map { megabits(Double($0)) } ?? "—"),
+                ("Rebuffers", rebuffers.formatted())
+            ]
+        }
+    }
+
     static let capacity = 60
-    private(set) var samples: [Sample] = []
+    private var timeline: [Sample] = []
+    var samples: [Sample] { Array(timeline.suffix(Self.capacity)) }
+    private(set) var previousSession: Summary?
+    private(set) var stability = QualityStability()
+    private(set) var dropMonitor = QualityDropMonitor()
+    private var peakWidth: Int?
+    private var confirmedDolbyVision = false
     private(set) var timeToFirstPlayback: TimeInterval?
     private(set) var timeTo4K: TimeInterval?
     private(set) var rebufferCount = 0
@@ -161,6 +197,19 @@ struct QualityHistory: Equatable {
     init(startedAt: TimeInterval? = nil) {
         lastObservation = startedAt
     }
+
+    var summary: Summary {
+        Summary(stability: stability.score, peakWidth: peakWidth, confirmedDolbyVision: confirmedDolbyVision,
+                averageKbps: averageVideoKbps, peakKbps: peakVideoKbps, timeTo4K: timeTo4K, rebuffers: rebufferCount)
+    }
+
+    func nextSession(startedAt: TimeInterval? = nil) -> QualityHistory {
+        var next = QualityHistory(startedAt: startedAt)
+        next.previousSession = playingSamples >= 2 ? summary : previousSession
+        return next
+    }
+
+    func trend(_ range: QualityRange) -> QualityTrend { QualityTrend(timeline, range: range) }
 
     /// Attribute each interval to its last observed state. Only a transition
     /// from active playback can begin a rebuffer, never a seek or a resume.
@@ -190,18 +239,26 @@ struct QualityHistory: Equatable {
         } else {
             phase = .inactive
         }
-        if let reading { record(reading) }
-        else { previousFrames = nil }
+        // Never bridge a missing poll or a long gap with a frame delta or
+        // a sustained-drop timer. The sampler normally runs once per second.
+        let continuous = reading != nil && timeline.last?.time == previous && now - previous <= 2.5
+        if !continuous {
+            previousFrames = nil
+            dropMonitor = QualityDropMonitor()
+        }
+        if let reading { record(reading, at: now, previous: continuous ? timeline.last : nil) }
     }
 
-    private mutating func record(_ reading: Reading) {
+    private mutating func record(_ reading: Reading, at now: TimeInterval, previous: Sample?) {
         let resolution = phase == .playing ? reading.resolution : nil
         let bitrate = phase == .playing ? reading.stats?.videoKbps : nil
         let frames = phase == .playing ? reading.frames : nil
         var dropped: Int?
         if phase == .playing {
             playingSamples += 1
+            if reading.stats?.isDolbyVision == true { confirmedDolbyVision = true }
             if let resolution, resolutions.last != resolution {
+                if let width = reading.width { peakWidth = max(peakWidth ?? width, width) }
                 if !resolutions.isEmpty { resolutionChanges += 1 }
                 if resolutions.count == Self.capacity { resolutions.removeFirst() }
                 resolutions.append(resolution)
@@ -227,12 +284,15 @@ struct QualityHistory: Equatable {
             }
         }
         previousFrames = frames
-        if samples.count == Self.capacity { samples.removeFirst() }
-        samples.append(Sample(width: resolution == nil ? nil : reading.width,
-                              height: resolution == nil ? nil : reading.height,
-                              videoKbps: bitrate,
-                              rebuffering: phase == .rebuffering ? true : phase == .playing ? false : nil,
-                              droppedFrames: dropped))
+        let sample = Sample(time: now, width: resolution == nil ? nil : reading.width,
+                            height: resolution == nil ? nil : reading.height, videoKbps: bitrate,
+                            rebuffering: phase == .rebuffering ? true : phase == .playing ? false : nil,
+                            droppedFrames: dropped)
+        stability.record(sample, after: previous)
+        dropMonitor.record(width: sample.width, at: now)
+        // Bound memory even when preference changes trigger extra polls.
+        if timeline.count == 1_200 { timeline.removeFirst() }
+        timeline.append(sample)
     }
 
     var healthSummary: String {
@@ -262,7 +322,7 @@ struct QualityHistory: Equatable {
     }
 
     var hasMeasurements: Bool {
-        samples.contains { $0.width != nil || $0.videoKbps != nil || $0.rebuffering != nil }
+        timeline.suffix(Self.capacity).contains { $0.width != nil || $0.videoKbps != nil || $0.rebuffering != nil }
     }
 
     func report(for reading: Reading) -> String {
@@ -273,6 +333,10 @@ struct QualityHistory: Equatable {
         if !timings.isEmpty {
             lines.append("\nSession health")
             lines.append(healthSummary)
+            lines.append("Stability\t" + (stability.score.map { "\($0)/100" } ?? "Unavailable"))
+            lines.append(QualityStability.formula)
+            lines.append(stability.explanation)
+            if confirmedDolbyVision { lines.append("Dolby Vision observed\tConfirmed by codec") }
             lines += timings.map { "\($0.name)\t\($0.value)" }
             lines.append("Time to 4K starts at first playback and excludes observed pauses and seeks.")
             lines.append("Bitrates and resolution changes use available playing samples only.")

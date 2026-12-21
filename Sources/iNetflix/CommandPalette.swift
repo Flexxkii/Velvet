@@ -4,7 +4,7 @@ import SwiftUI
 
 struct QuickAction: Identifiable {
     enum Target: Hashable {
-        case title(String), scene(UUID), catalogue(Catalogue), search(URL), sheet(AppSheet)
+        case library(LibrarySection), title(String), scene(UUID), catalogue(Catalogue), search(URL), sheet(AppSheet)
         case transport(TransportCommand), info, mini, languages, subtitles, settings
     }
 
@@ -48,7 +48,7 @@ struct QuickAction: Identifiable {
         }
         let recent = titles.map { Self(.title($0.id), $0.name, "play.circle", detail: $0.remaining) }
         if !player, let first = recent.first { actions.append(first) }
-        actions += LibrarySection.allCases.map { Self(.sheet($0.sheet), $0.rawValue, $0.icon) }
+        actions += LibrarySection.allCases.map { Self(.library($0), $0.rawValue, $0.icon) }
         actions += Catalogue.allCases.enumerated().map { index, page in
             Self(.catalogue(page), page.name, page.symbol, "⌘\(index + 1)")
         }
@@ -175,8 +175,10 @@ struct CommandPalette: View {
             browser.presentAfterDismissal(sheet)
             return
         }
+        if target == .languages { browser.presentAfterDismissal(.languages); return }
         browser.sheet = nil
         switch target {
+        case .library(let section): browser.showLibrary(section)
         case .title(let id):
             if let item = history.titles.first(where: { $0.id == id }) { browser.resume(item) }
         case .scene(let id):
@@ -187,8 +189,8 @@ struct CommandPalette: View {
         case .transport(let command): browser.transport(command)
         case .info: controls.showingInfo.toggle()
         case .mini: controls.toggleMiniPlayer()
-        case .languages: session.languages.showMenu(browser: browser)
-        case .subtitles: session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey)
+        case .languages: break
+        case .subtitles: session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey, title: session.title)
         case .sheet: break
         }
     }

@@ -38,7 +38,11 @@ private struct CinemaWindow: View {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
     let timer: SleepTimer
-    let recent: WatchHistory
+    @ObservedObject var recent: WatchHistory
+    @State private var miniSheet: AppSheet?
+    @State private var beforeLibrary: NavigationSplitViewVisibility?
+    @AppStorage("showQualityOverlay") private var showQualityOverlay = false
+    @AppStorage("cinemaPointerInfo") private var cinemaPointerInfo = false
     @AppStorage("rememberTitles") private var rememberTitles = true
     @AppStorage("autoHideSidebar") private var autoHideSidebar = true
     @AppStorage("showQuality") private var showQuality = true
@@ -55,7 +59,7 @@ private struct CinemaWindow: View {
 
     private var sidebarVisible: Bool { controls.columns != .detailOnly }
     private var hideDelay: Double? {
-        guard immersivePlayback, browser.canShowInfo, !browser.loading, !sidebarVisible, browser.sheet == nil,
+        guard immersivePlayback || controls.cinemaMode, browser.canShowInfo, !browser.loading, !sidebarVisible, browser.sheet == nil,
               !controls.showingInfo, !controls.minimized, session.reading.playingVideo,
               session.retryMessage == nil, !controls.miniPlayer else { return nil }
         return immersiveDelay
@@ -63,7 +67,7 @@ private struct CinemaWindow: View {
 
     private var monitor: PlaybackSession.Monitor {
         .init(path: browser.requestedPath,
-              document: browser.document, failed: browser.failedPlayer, details: showQuality || controls.showingInfo || controls.miniPlayer,
+              document: browser.document, failed: browser.failedPlayer, details: showQuality || showQualityOverlay || cinemaPointerInfo || controls.showingInfo || controls.miniPlayer,
               nowPlaying: nowPlaying, remember: rememberTitles)
     }
 
@@ -79,16 +83,25 @@ private struct CinemaWindow: View {
             PlayerView(browser: browser, controls: controls)
                 .background(.black, ignoresSafeAreaEdges: [])
                 .overlay {
+                    LoadingOverlay(browser: browser, session: session, controls: controls, history: recent)
+                }
+                .overlay {
                     if browser.canShowInfo && !controls.miniPlayer && !controls.showingInfo &&
                         session.retryMessage == nil && browser.sheet == nil {
                         CinemaOverlay(reading: session.reading, volumePercent: session.volumePercent,
                                       showFinishTime: showFinishTime, showPlaybackHUD: showPlaybackHUD)
                             .id(browser.requestedPath)
+                        QualityOverlay(reading: session.reading, history: session.history)
+                        CinemaPointerInfo(immersion: immersion, reading: session.reading, title: session.title)
                     }
                     if controls.miniPlayer && browser.canShowInfo && session.retryMessage == nil &&
                         session.prompt == nil && browser.notice == nil && !(session.offline && !session.reading.playingVideo) {
                         MiniPlayerOverlay(controls: controls, reading: session.reading,
-                                          history: session.history, transport: browser.transport)
+                                          history: session.history, transport: browser.transport,
+                                          volumePercent: session.volumePercent, setVolume: browser.setVolume,
+                                          seek: browser.seek, showLanguages: { exitMini(for: .languages) },
+                                          showEpisodes: { exitMini(for: .episodes) })
+                            .id(browser.requestedPath)
                     }
                 }
                 .overlay {
@@ -111,6 +124,11 @@ private struct CinemaWindow: View {
                     } else if session.offline && !session.reading.playingVideo && browser.failure == nil {
                         Label("You’re offline", systemImage: "wifi.slash")
                             .padding(10).background(.regularMaterial, in: Capsule()).padding(12)
+                    } else if let offer = session.nextOffer, browser.canShowInfo, browser.sheet == nil,
+                              recent.profileKey == offer.profile, browser.requestedPath == offer.path {
+                        QueueNotice(offer: offer, play: {
+                            session.playNext(offer, browser: browser, recent: recent, timer: timer)
+                        }, cancel: session.cancelQueue)
                     } else if let prompt = session.prompt, browser.canShowInfo, browser.sheet == nil {
                         SkipNotice(prompt: prompt, cancel: session.cancelSkip)
                     } else if let notice = browser.notice, browser.isPlayer {
@@ -118,16 +136,17 @@ private struct CinemaWindow: View {
                             .padding(.horizontal, 16).padding(.vertical, 10)
                             .background(.regularMaterial, in: Capsule())
                             .padding(.top, 16).allowsHitTesting(false)
-                    } else if browser.loading {
-                        ProgressView(value: browser.progress)
-                            .progressViewStyle(.linear)
-                            .controlSize(.small)
-                            .accessibilityLabel("Loading Netflix")
-                            .allowsHitTesting(false)
+                    }
+                }
+                .allowsHitTesting(browser.library == nil)
+                .accessibilityHidden(browser.library != nil)
+                .overlay {
+                    if let section = browser.library {
+                        Library(browser: browser, history: recent, section: section).id(section).id(recent.libraryRevision)
                     }
                 }
                 .ignoresSafeArea(.container, edges: immersion.hidden || controls.miniPlayer ? .top : [])
-                .navigationTitle(browser.isPlayer ? (session.title ?? browser.title) : browser.title)
+                .navigationTitle(browser.library == nil ? (session.title ?? browser.title) : "Library")
                 .toolbar(immersion.hidden || controls.miniPlayer ? .hidden : .visible, for: .windowToolbar)
                 .toolbar { navigationToolbar }
         }
@@ -140,12 +159,18 @@ private struct CinemaWindow: View {
             case .shortcuts: ShortcutSheet()
             case .episodes: EpisodeNavigator(browser: browser, session: session)
             case .palette: CommandPalette(browser: browser, controls: controls, history: recent, session: session)
-            case .library: Library(browser: browser, history: recent, section: .watching)
-            case .recent: Library(browser: browser, history: recent, section: .recent)
-            case .bookmarks: Library(browser: browser, history: recent, section: .bookmarks)
+            case .languages: LanguagePicker(browser: browser, history: recent, session: session)
+            case .newCollection: CollectionEditor(browser: browser, history: recent)
+            case .addQueue: QueueLink(history: recent)
             case .bookmark: AddBookmark(browser: browser, history: recent, session: session)
             }
         }
+    }
+
+    private func exitMini(for sheet: AppSheet) {
+        guard controls.miniPlayer else { return }
+        miniSheet = sheet
+        controls.toggleMiniPlayer()
     }
 
     var body: some View {
@@ -164,7 +189,42 @@ private struct CinemaWindow: View {
                 Task { @MainActor in
                     await Task.yield()
                     controls.applyFrame()
+                    if let sheet = miniSheet, !controls.miniPlayer {
+                        miniSheet = nil
+                        // Wait for WebKit to lay out the full-size player before
+                        // reading its responsive episode or language menus.
+                        let path = browser.requestedPath
+                        let document = browser.document
+                        _ = try? await browser.webView.callAsyncJavaScript("""
+                            await new Promise(resolve => {
+                                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                                setTimeout(resolve, 350);
+                            });
+                            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+                        guard browser.requestedPath == path, browser.document == document,
+                              browser.canShowInfo, !browser.loading, browser.sheet == nil,
+                              !controls.miniPlayer else { return }
+                        browser.sheet = sheet
+                    }
                 }
+            }
+            .onChange(of: recent.libraryRevision) {
+                if [.bookmark, .newCollection, .addQueue, .languages].contains(browser.sheet) { browser.sheet = nil }
+                if case .collection(let id) = browser.library, !recent.personal.collections.contains(where: { $0.id == id }) {
+                    browser.showLibrary(.favourites)
+                }
+            }
+            .onChange(of: browser.library != nil) { _, visible in
+                if visible {
+                    beforeLibrary = controls.columns
+                    controls.columns = .all
+                } else if let previous = beforeLibrary {
+                    beforeLibrary = nil
+                    if browser.isPlayer { controls.columns = previous }
+                }
+            }
+            .onChange(of: session.reading.state) {
+                if session.reading.state == "Ended" { immersion.playbackEnded() }
             }
             .onChange(of: sidebarVisible, initial: true) {
                 controls.sidebarChanged(whileWatching: browser.isPlayer)
@@ -178,7 +238,7 @@ private struct CinemaWindow: View {
             }
             .task(id: page) { [page] in
                 await recent.identify(page, in: browser) {
-                    !session.system.isLocked && !controls.minimized && browser.sheet == nil
+                    !session.system.isLocked && !controls.minimized && browser.sheet == nil && browser.library == nil
                 }
             }
             .onChange(of: hideDelay, initial: true) {
@@ -188,7 +248,7 @@ private struct CinemaWindow: View {
                 if session.reading.playingVideo && browser.isPlayer {
                     let allowed = autoFullScreen && browser.canShowInfo && !controls.fullScreen &&
                         !controls.miniPlayer && !controls.minimized && browser.sheet == nil
-                    immersion.playbackStarted(window: controls.window, autoFullScreen: allowed)
+                    immersion.playbackStarted(controls: controls, autoFullScreen: allowed)
                 }
             }
             .onDisappear {
@@ -221,9 +281,9 @@ private struct CinemaWindow: View {
         if !controls.miniPlayer {
             ToolbarItemGroup(placement: .navigation) {
                 Button("Back", systemImage: "chevron.left", action: browser.back)
-                    .disabled(!browser.canGoBack).help("Back (⌘[)")
+                    .disabled(!browser.canGoBack && browser.library == nil).help("Back (⌘[)")
                 Button("Forward", systemImage: "chevron.right", action: browser.forward)
-                    .disabled(!browser.canGoForward).help("Forward (⌘])")
+                    .disabled(!browser.canGoForward || browser.library != nil).help("Forward (⌘])")
             }
         }
 
@@ -241,13 +301,26 @@ private struct CinemaWindow: View {
                     Button("Search Netflix", systemImage: "magnifyingglass", action: controls.focusSearch)
                         .help("Search Netflix (⌘F)")
                 }
-                Button("Reload", systemImage: "arrow.clockwise", action: browser.reload)
-                    .help("Reload (⌘R)")
+                if browser.library == nil {
+                    Button("Reload", systemImage: "arrow.clockwise", action: browser.reload)
+                        .help("Reload (⌘R)")
+                } else {
+                    Button("Return to Netflix", systemImage: "xmark.circle", action: browser.closeLibrary)
+                        .help("Return to Netflix")
+                }
                 if browser.canShowInfo {
                     Button("Episodes", systemImage: "rectangle.stack") { browser.sheet = .episodes }
                         .help("Episodes (⌘E)").disabled(browser.loading)
                     Button("Add Bookmark", systemImage: "bookmark") { browser.sheet = .bookmark }
                         .help("Add Bookmark (⌘B)").disabled(browser.loading)
+                    if let path = browser.requestedPath, let name = session.title, recent.recognized {
+                        Menu("Save Title", systemImage: "plus.circle") {
+                            LibraryActions(history: recent, item: SavedTitle(path: path, name: String(name.prefix(180)),
+                                artwork: recent.titles.first { $0.id == path }?.artwork))
+                            Divider()
+                            Button("Show Up Next") { browser.showLibrary(.queue) }
+                        }.help("Save Title")
+                    }
                     miniPlayerButton
                 }
                 Toggle("Keep on Top", systemImage: controls.floating ? "pin.fill" : "pin", isOn: $controls.floating)

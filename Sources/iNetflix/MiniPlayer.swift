@@ -60,6 +60,24 @@ struct MiniPlayerLayout {
     }
 }
 
+/// Intercept both halves of the second click before WebKit can enter full
+/// screen. Restore the window only on release, so the up event can't land
+/// on a newly revealed main-window control.
+struct MiniPlayerClicks {
+    enum Action { case pass, consume, restore }
+    private var restoring = false
+
+    mutating func down(count: Int, overVideo: Bool) -> Action {
+        restoring = count == 2 && overVideo
+        return restoring ? .consume : .pass
+    }
+
+    mutating func up() -> Action {
+        defer { restoring = false }
+        return restoring ? .restore : .pass
+    }
+}
+
 /// WebKit can consume hover events before SwiftUI sees them. Observe only
 /// this window's activity, without placing an input surface over the video.
 @MainActor
@@ -71,14 +89,38 @@ private final class MiniPlayerPointer: ObservableObject {
     private weak var window: NSWindow?
     var overControls = false
 
-    func start(window: NSWindow?) {
+    func start(controls: WindowControls) {
         stop()
-        self.window = window
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .mouseEntered]) { [weak self] event in
-            if let self, let window = self.window, event.window === window { self.reveal() }
-            return event
+        window = controls.window
+        var clicks = MiniPlayerClicks()
+        let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseUp, .mouseEntered]
+        monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self, weak controls] event in
+            guard let self, let window = self.window, event.window === window,
+                  let controls, controls.miniPlayer else { return event }
+            self.reveal()
+            switch event.type {
+            case .leftMouseDown:
+                let overVideo = !self.overControls && !controls.showingInfo && !controls.fullScreen &&
+                    window.attachedSheet == nil && Self.hitsPlayer(event, in: window)
+                return clicks.down(count: event.clickCount, overVideo: overVideo) == .consume ? nil : event
+            case .leftMouseUp where clicks.up() == .restore:
+                controls.toggleMiniPlayer()
+                return nil
+            default:
+                return event
+            }
         }
         reveal()
+    }
+
+    private static func hitsPlayer(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard let content = window.contentView, let parent = content.superview else { return false }
+        var hit = content.hitTest(parent.convert(event.locationInWindow, from: nil))
+        while let view = hit {
+            if view is CinemaWebView { return true }
+            hit = view.superview
+        }
+        return false
     }
 
     func reveal() {
@@ -117,32 +159,58 @@ struct MiniPlayerOverlay: View {
     let reading: Reading
     let history: QualityHistory
     let transport: (TransportCommand) -> Void
+    let volumePercent: Int?
+    let setVolume: (Double) -> Void
+    let seek: (Double, Double) -> Void
+    let showLanguages: () -> Void
+    let showEpisodes: () -> Void
 
     @AppStorage("miniPlayerSize") private var size = MiniPlayerSize.medium
     @AppStorage("miniPlayerCorner") private var corner = MiniPlayerCorner.bottomRight
+    @AppStorage("miniPlayerOpacity") private var opacity = 0.9
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @FocusState private var focused: Bool
     @StateObject private var pointer = MiniPlayerPointer()
+    @State private var editing = false
 
     private var visible: Bool {
-        pointer.visible || reading.state == "Paused" || focused || voiceOver || switchControl || controls.showingInfo
+        pointer.visible || reading.state == "Paused" || focused || editing || voiceOver || switchControl || controls.showingInfo
     }
 
     var body: some View {
         // Clear the draggable title bar while leaving Netflix's bottom
         // transport and captions exposed, including on cinematic crops.
         GeometryReader { proxy in
-            controlBar
-                .onHover { pointer.overControls = $0 }
-                .opacity(visible ? 1 : 0)
-                .allowsHitTesting(visible)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
-                .padding(.top, min(34, max(0, (proxy.size.height - 42) / 2)))
-                .frame(maxWidth: .infinity, alignment: .center)
+            VStack(spacing: 2) {
+                controlBar
+                MiniPlayerSliders(reading: reading, volumePercent: volumePercent, setVolume: setVolume,
+                                  toggleMute: { transport(.mute) }, seek: seek,
+                                  expandVolume: voiceOver || switchControl, editing: $editing)
+            }
+            .focusSection()
+            .focused($focused)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: 360)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.regularMaterial)
+                    .opacity(reduceTransparency || contrast == .increased ? 1 : min(1, max(0.4, opacity)))
+            }
+            .contentShape(Rectangle())
+            .onHover { pointer.overControls = $0 }
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
+            .padding(.horizontal, 8)
+            .padding(.top, min(34, max(0, proxy.size.height - 72)))
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .onAppear { pointer.start(window: controls.window) }
+        .onAppear { pointer.start(controls: controls) }
         .onDisappear { pointer.stop() }
         .onChange(of: MiniPlayerLayout.aspect(width: reading.width, height: reading.height), initial: true) { _, aspect in
             if let aspect { controls.updateMiniPlayerAspect(aspect) }
@@ -153,37 +221,35 @@ struct MiniPlayerOverlay: View {
 
     private var controlBar: some View {
         let playing = reading.playingVideo || reading.state == "Buffering"
-        return HStack(spacing: 6) {
-            Button("Exit Mini Player", systemImage: "pip.exit", action: controls.toggleMiniPlayer)
+        return HStack(spacing: 3) {
+            actionButton("Exit Mini Player", symbol: "pip.exit", action: controls.toggleMiniPlayer)
                 .help("Exit Mini Player (⇧⌘M)")
                 .disabled(controls.fullScreen)
             options
-            Divider().frame(height: 18)
+            QualityButton(reading: reading, history: history, showQuality: false, showingInfo: $controls.showingInfo)
+                .frame(width: 26)
+            Spacer(minLength: 0)
             Group {
-                transportButton("Back 10 seconds", symbol: "gobackward.10", command: .backward)
-                transportButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill", command: .toggle)
-                    .font(.title2)
-                transportButton("Forward 10 seconds", symbol: "goforward.10", command: .forward)
+                actionButton("Back 10 seconds", symbol: "gobackward.10") { transport(.backward) }
+                actionButton(playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill") {
+                    transport(.toggle)
+                }
+                .font(.title2)
+                actionButton("Forward 10 seconds", symbol: "goforward.10") { transport(.forward) }
             }
             .disabled(reading.state == nil || reading.state == "Ended")
-            Divider().frame(height: 18)
-            QualityButton(reading: reading, history: history, showQuality: false, showingInfo: $controls.showingInfo)
+            Spacer(minLength: 0)
+            actionButton("Audio & Subtitles", symbol: "captions.bubble", action: showLanguages)
+            actionButton("Episodes", symbol: "rectangle.stack", action: showEpisodes)
         }
         .font(.title3)
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .tint(.primary)
-        .focusSection()
-        .focused($focused)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(.regularMaterial, in: Capsule())
     }
 
-    private func transportButton(_ title: String, symbol: String, command: TransportCommand) -> some View {
-        Button {
-            transport(command)
-        } label: {
+    private func actionButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Label(title, systemImage: symbol)
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
