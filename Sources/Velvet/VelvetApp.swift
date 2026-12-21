@@ -159,7 +159,17 @@ private struct CinemaWindow: View {
 
     private var splitView: some View {
         NavigationSplitView(columnVisibility: $controls.columns) {
-            Sidebar(browser: browser, controls: controls, history: recent)
+            Group {
+                if let catalogue = browser.fullscreenCatalogue {
+                    List(Catalogue.allCases) { page in
+                        Button(page.name, systemImage: page.symbol) { catalogue.open(page) }
+                            .buttonStyle(.plain)
+                    }
+                    .listStyle(.sidebar)
+                } else {
+                    Sidebar(browser: browser, controls: controls, history: recent)
+                }
+            }
                 .privacyCurtain(concealed)
                 .velvetBackground(transparent: true)
                 .navigationSplitViewColumnWidth(min: 212, ideal: 232, max: 285)
@@ -227,7 +237,12 @@ private struct CinemaWindow: View {
                 }
                 .modifier(LibraryPlayer(browser: browser, playing: session.reading.playingVideo,
                                         title: recent.privateViewing ? nil : session.title))
-                .allowsHitTesting(browser.library == nil || browser.embeddedPlayer)
+                .allowsHitTesting(browser.fullscreenCatalogue == nil && (browser.library == nil || browser.embeddedPlayer))
+                .accessibilityHidden(browser.fullscreenCatalogue != nil)
+                if let catalogue = browser.fullscreenCatalogue {
+                    FullScreenBrowse(catalogue: catalogue, browser: browser, window: controls.window)
+                        .id(ObjectIdentifier(catalogue))
+                }
             }
                 .overlay(alignment: .topTrailing) {
                     if recent.privateViewing && browser.library == nil {
@@ -235,11 +250,14 @@ private struct CinemaWindow: View {
                             .padding(9).background(.regularMaterial, in: Circle()).padding(14).allowsHitTesting(false)
                     }
                 }
-                .privacyCurtain(concealed && (recent.privacy.hideInactive || browser.library != nil || !browser.isPlayer))
+                .privacyCurtain(concealed && (recent.privacy.hideInactive || browser.library != nil ||
+                    !browser.isPlayer || browser.fullscreenCatalogue != nil))
                 .ignoresSafeArea(.container, edges: immersion.hidden || controls.miniPlayer ? .top : [])
                 .navigationTitle(navigationName)
                 .toolbar(immersion.hidden || controls.miniPlayer ? .hidden : .visible, for: .windowToolbar)
-                .toolbar { navigationToolbar }
+                .toolbar {
+                    if browser.fullscreenCatalogue == nil { navigationToolbar }
+                }
         }
         .navigationSplitViewStyle(.balanced)
     }
@@ -339,6 +357,7 @@ private struct CinemaWindow: View {
                 browser.episodeSelection = nil
             }
             .onChange(of: recent.profileKey) {
+                browser.resetFullscreenCatalogue()
                 if let profile = recent.profileKey {
                     if let owner = browser.search.profileKey, owner != profile { browser.search.reset() }
                     browser.homeState.bind(profile)

@@ -4,7 +4,7 @@ import WebKit
 
 @MainActor
 struct EpisodeReadoutTests {
-    private func fixture(_ route: String = "/watch/123") async throws -> WKWebView {
+    private func fixture(_ route: String = "/watch/123", fullscreen: Bool = false) async throws -> WKWebView {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -29,9 +29,12 @@ struct EpisodeReadoutTests {
         _ = try await view.evaluateJavaScript("""
             const media = document.querySelector('video');
             Object.defineProperties(media, {videoWidth:{value:3840},videoHeight:{value:2160}});
-            const control = document.querySelector('button'), panel = document.querySelector('section');
+            const control = document.querySelector('button');
+            let panel = document.querySelector('section');
+            if (\(fullscreen)) Object.defineProperty(document, 'fullscreenElement', {value:document.body, writable:true});
             document.addEventListener('keydown', e => {
                 if (e.key === 'Tab') control.hidden = false;
+                if (e.key === 'Escape' && document.fullscreenElement) clicks.push('Escape');
                 if (e.key === 'Escape') panel.hidden = true;
             });
             control.onclick = () => panel.hidden = !panel.hidden;
@@ -123,8 +126,9 @@ struct EpisodeReadoutTests {
         #expect(try await send(view, action: "netflix") == "selected")
     }
 
-    @Test(.timeLimit(.minutes(1))) func leavesAlreadyOpenMenuAlone() async throws {
-        let view = try await fixture()
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func leavesAlreadyOpenMenuAlone(_ fullscreen: Bool) async throws {
+        let view = try await fixture(fullscreen: fullscreen)
         _ = try await view.evaluateJavaScript("""
             control.hidden = panel.hidden = false;
             panel.id = 'episode-list';
@@ -137,6 +141,67 @@ struct EpisodeReadoutTests {
         _ = try await send(view, action: "close")
         let hidden = try await view.evaluateJavaScript("panel.hidden", in: nil, contentWorld: .defaultClient)
         #expect(hidden as? Bool == false)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func fullscreenReopensOnlyOnSelectionWithoutEscape(_ hover: Bool) async throws {
+        let view = try await fixture(fullscreen: true)
+        if hover {
+            _ = try await view.evaluateJavaScript("""
+                control.onmouseover = () => panel.hidden = false;
+                control.onmouseout = () => panel.hidden = true;
+                true
+                """, in: nil, contentWorld: .defaultClient)
+        }
+        let result = try await menu(view)
+        let target = try #require(result.episodes.first)
+        let hidden = try await view.evaluateJavaScript("control.hidden = true; panel.hidden", in: nil, contentWorld: .defaultClient)
+        #expect(hidden as? Bool == true)
+        #expect(try await send(view, action: "play", selection: target.id) == "selected")
+        _ = try await send(view, action: "close")
+        let clicks = try await view.evaluateJavaScript("clicks", in: nil, contentWorld: .defaultClient)
+        #expect(clicks as? [String] == ["Morning"])
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func fullscreenUnpaintedPaneIsReadOnlyAndMustBeNew(_ inserted: Bool) async throws {
+        let view = try await fixture(fullscreen: true)
+        _ = try await view.evaluateJavaScript("""
+            panel.hidden = false;
+            panel.style.opacity = '0';
+            panel.innerHTML = '<div role="option" data-uia="episode-pane-item" aria-selected="true">Morning</div>' +
+                '<div role="option" data-uia="episode-pane-item">Evening</div>';
+            if (\(inserted)) panel.remove();
+            control.onclick = () => {
+                if (!panel.isConnected) document.body.append(panel);
+                else if (\(inserted)) panel.remove();
+            };
+            panel.onclick = () => clicks.push('row');
+            true
+            """, in: nil, contentWorld: .defaultClient)
+        let result = try await menu(view)
+        #expect(result.episodes.map(\.title) == (inserted ? ["Morning", "Evening"] : []))
+        #expect(result.episodes.allSatisfy { !$0.enabled })
+        if inserted {
+            #expect(result.episodes.first?.current == true)
+            #expect(!result.hasSeasonList)
+        }
+        let untouched = try await view.evaluateJavaScript("clicks.length === 0 && panel.isConnected !== \(inserted)",
+                                                          in: nil, contentWorld: .defaultClient)
+        #expect(untouched as? Bool == true)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["control.remove()", "document.fullscreenElement = null",
+                                               "panel.querySelector('[role=option]').innerText = 'Replacement'"])
+    func fullscreenRejectsStaleSelection(_ change: String) async throws {
+        let view = try await fixture(fullscreen: true)
+        let result = try await menu(view)
+        let target = try #require(result.episodes.first)
+        _ = try await view.evaluateJavaScript("\(change); true", in: nil, contentWorld: .defaultClient)
+        #expect(try await send(view, action: "play", selection: target.id) == nil)
+        _ = try await send(view, action: "close")
+        let untouched = try await view.evaluateJavaScript("panel.hidden && clicks.length === 0", in: nil, contentWorld: .defaultClient)
+        #expect(untouched as? Bool == true)
     }
 
     @Test(.timeLimit(.minutes(1))) func seasonHeadingIsNotAPreviousEpisode() async throws {
@@ -179,8 +244,9 @@ struct EpisodeReadoutTests {
         #expect(clicks as? [String] == ["Chapter 2: Following the Sun"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func waitsForSeasonRowsAfterPickerChange() async throws {
-        let view = try await fixture()
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func waitsForSeasonRowsAfterPickerChange(_ fullscreen: Bool) async throws {
+        let view = try await fixture(fullscreen: fullscreen)
         _ = try await view.evaluateJavaScript("""
             const picker = document.querySelector('select'), update = picker.onchange;
             picker.onchange = () => setTimeout(update, 110);
@@ -189,6 +255,8 @@ struct EpisodeReadoutTests {
         _ = try await menu(view)
         let second = try await menu(view, action: "season")
         #expect(second.season == "Season 2" && second.episodes.first?.title == "Dawn")
+        let hidden = try await view.evaluateJavaScript("panel.hidden", in: nil, contentWorld: .defaultClient)
+        #expect(hidden as? Bool == fullscreen)
     }
 
     @Test(.timeLimit(.minutes(1))) func rejectsSeasonLabelWithoutRefreshedRows() async throws {
@@ -200,12 +268,19 @@ struct EpisodeReadoutTests {
         #expect(try await send(view, action: "play", selection: first.episodes[0].id) == nil)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func twoLevelSeasonNavigation(_ alreadyOpen: Bool) async throws {
-        let view = try await fixture()
+    private func twoLevelFixture(alreadyOpen: Bool = false, fullscreen: Bool = false,
+                                 resetOnOpen: Bool = false) async throws -> WKWebView {
+        let view = try await fixture(fullscreen: fullscreen)
         _ = try await view.evaluateJavaScript("""
             control.hidden = panel.hidden = !\(alreadyOpen);
+            function replacePanel() {
+                if (!document.fullscreenElement) return;
+                const next = panel.cloneNode(false);
+                panel.replaceWith(next);
+                panel = next;
+            }
             function showEpisodes(season) {
+                replacePanel();
                 const title = season === 2 ? 'Our Planet II' : 'Our Planet';
                 panel.setAttribute('aria-label', title);
                 panel.innerHTML = '<div role="option" aria-label="Season ' + season + '">' + title + '</div>' +
@@ -213,9 +288,10 @@ struct EpisodeReadoutTests {
                                   : '<div role="option">One Planet</div>') +
                     '<div role="option">The Next Generation</div>';
                 panel.firstElementChild.onclick = showSeasons;
-                panel.lastElementChild.onclick = () => clicks.push('play');
+                panel.lastElementChild.onclick = () => clicks.push('play ' + season);
             }
             function showSeasons() {
+                replacePanel();
                 clicks.push('up');
                 panel.setAttribute('aria-label', 'Our Planet');
                 panel.innerHTML = '<div role="option" aria-label="Season 1">Our Planet</div>' +
@@ -224,8 +300,41 @@ struct EpisodeReadoutTests {
                 panel.lastElementChild.onclick = () => showEpisodes(2);
             }
             showEpisodes(2);
+            if (\(resetOnOpen)) control.onclick = () => {
+                panel.hidden = !panel.hidden;
+                if (!panel.hidden) showEpisodes(2);
+            };
             true
             """, in: nil, contentWorld: .defaultClient)
+        return view
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    func fullscreenSeasonChangesCloseReplacementLists(_ reset: Bool, _ play: Bool) async throws {
+        let view = try await twoLevelFixture(fullscreen: true, resetOnOpen: reset)
+        func closed() async throws -> Bool {
+            try await view.evaluateJavaScript("panel.hidden", in: nil, contentWorld: .defaultClient) as? Bool == true
+        }
+        _ = try await menu(view)
+        #expect(try await closed())
+        _ = try await menu(view, action: "seasons")
+        #expect(try await closed())
+        let first = try await menu(view, action: "season", season: "Season 1")
+        #expect(first.season == "Season 1")
+        #expect(try await closed())
+        if play {
+            let target = try #require(first.episodes.last)
+            #expect(try await send(view, action: "play", selection: target.id) == "selected")
+        }
+        _ = try await send(view, action: "close")
+        #expect(try await closed())
+        let clicks = try await view.evaluateJavaScript("clicks.filter(c => c !== 'up')", in: nil, contentWorld: .defaultClient)
+        #expect(clicks as? [String] == (play ? ["play 1"] : []))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func twoLevelSeasonNavigation(_ alreadyOpen: Bool) async throws {
+        let view = try await twoLevelFixture(alreadyOpen: alreadyOpen)
         let second = try await menu(view)
         #expect(second.hasSeasonList && !second.choosingSeason && second.season == "Season 2")
         #expect(second.episodes.first?.summary == "Be it buffalo…")
