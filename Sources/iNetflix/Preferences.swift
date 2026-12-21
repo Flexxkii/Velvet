@@ -17,6 +17,7 @@ enum Appearance: String, CaseIterable {
 struct Preferences: View {
     @AppStorage("appearance") private var appearance = Appearance.dark
     @AppStorage("autoHideSidebar") private var autoHideSidebar = true
+    @AppStorage("immersivePlayback") private var immersivePlayback = true
     @AppStorage("showQuality") private var showQuality = true
 
     var body: some View {
@@ -31,11 +32,12 @@ struct Preferences: View {
             }
             Section {
                 Toggle("Hide the sidebar when a title starts", isOn: $autoHideSidebar)
+                Toggle("Immersive playback", isOn: $immersivePlayback)
                 Toggle("Show video quality in the toolbar", isOn: $showQuality)
             } header: {
                 Text("Playback")
             } footer: {
-                Text("Use ⌘I during playback to check the resolution and stream details.")
+                Text("With the sidebar closed, immersive playback hides window controls while video plays. Move the pointer to the top edge or pause to reveal them.")
             }
         }
         .formStyle(.grouped)

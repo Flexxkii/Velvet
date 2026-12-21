@@ -5,7 +5,8 @@ import WebKit
 @MainActor
 struct PlayerReadoutTests {
     // An in-memory page with no network resources or persistent data.
-    private func read(_ markup: String, on route: String = "/watch/81236554") async throws -> [String: String] {
+    private func read(_ markup: String, on route: String = "/watch/81236554",
+                      details: Bool = true) async throws -> [String: String] {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -30,10 +31,18 @@ struct PlayerReadoutTests {
                     readyState: {value: state === 'Playing' ? 3 : 2}
                 });
             }
-            \(PlayerReadout.script)
+            \(PlayerReadout.script(includeDiagnostics: details))
             """
         let value = try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
         return try #require(value as? [String: String])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func immersionNeedsOnlyVisibleVideoState() async throws {
+        let report = "<textarea>Playing bitrate (a/v): 192 / 2114 (1920x1080)</textarea>"
+        let playing = try await read("<video data-state='Playing'></video>" + report, details: false)
+        #expect(playing == ["state": "Playing"])
+        let hidden = try await read("<video hidden data-state='Playing'></video>" + report, details: false)
+        #expect(hidden.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1))) func onlyReportsVisiblePlaybackRows() async throws {

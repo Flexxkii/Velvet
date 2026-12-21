@@ -75,38 +75,40 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 40, height: 40)
+                    .resizable().frame(width: 32, height: 32)
                     .accessibilityHidden(true)
                 Text("iNetflix").font(.system(.title2, design: .rounded, weight: .bold))
                 Spacer()
             }
-            .padding(.horizontal, 12).padding(.top, 6)
+            .padding(.horizontal, 14).padding(.top, 8)
 
-            searchField.padding(.horizontal, 14).padding(.vertical, 14)
+            searchField
+                .padding(.horizontal, 14)
+                .padding(.top, 12).padding(.bottom, 8)
+
             List(selection: selection) {
                 Section("Browse") {
-                    ForEach([Catalogue.home, .series, .films, .popular, .games, .languages]) { item in
+                    ForEach(Catalogue.allCases.filter { $0 != .library }) { item in
                         row(item)
                     }
                 }
                 Section("Library") { row(.library) }
             }
             .listStyle(.sidebar)
-            .environment(\.defaultMinListRowHeight, 34)
+            .environment(\.defaultMinListRowHeight, 36)
             .scrollContentBackground(.hidden)
 
-            HStack {
-                SettingsLink {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("iNetflix settings (⌘,)")
-                Spacer()
+            Divider().padding(.horizontal, 16)
+            SettingsLink {
+                itemLabel("Settings", symbol: "gearshape", shortcut: "⌘,")
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 21).padding(.vertical, 16)
+            .buttonStyle(.plain)
+            .help("iNetflix settings (⌘,)")
         }
         .task(id: controls.searchRequested) {
             guard controls.searchRequested else { return }
@@ -119,21 +121,40 @@ struct Sidebar: View {
     }
 
     private func row(_ destination: Catalogue) -> some View {
+        let shortcut = Catalogue.allCases.firstIndex(of: destination).map { "⌘\($0 + 1)" }
+        return itemLabel(destination.name, symbol: destination.symbol, shortcut: shortcut,
+                         selected: selection.wrappedValue == destination)
+            .tag(destination)
+    }
+
+    private func itemLabel(_ title: String, symbol: String, shortcut: String?, selected: Bool = false) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: destination.symbol)
-                .symbolVariant(selection.wrappedValue == destination ? .fill : .none)
-                .font(.system(size: 15))
+            Image(systemName: symbol)
+                .symbolVariant(selected ? .fill : .none)
+                .font(.title3)
+                .foregroundStyle(selected ? .primary : .secondary)
                 .frame(width: 20)
                 .accessibilityHidden(true)
-            Text(destination.name).font(.system(size: 14, weight: .medium))
+            Text(title).font(.body.weight(selected ? .semibold : .regular))
+            Spacer(minLength: 0)
+            if let shortcut { shortcutHint(shortcut) }
         }
         .frame(minHeight: 30)
-        .tag(destination)
+    }
+
+    private func shortcutHint(_ keys: String) -> some View {
+        Text(keys)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             TextField("Search Netflix", text: $term)
                 .textFieldStyle(.plain)
                 .accessibilityLabel("Search Netflix")
@@ -148,25 +169,29 @@ struct Sidebar: View {
                     searching = false
                     browser.webView.window?.makeFirstResponder(browser.webView)
                 }
-            if term.isEmpty {
-                Text("⌘F").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
-            } else {
+            if !term.isEmpty {
                 Button("Clear search", systemImage: "xmark.circle.fill") {
                     term = ""
                     searching = true
                 }
                 .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Clear search")
+            } else if !searching {
+                shortcutHint("⌘F")
             }
         }
-        .padding(.horizontal, 10).frame(height: 32)
-        .background(.primary.opacity(0.07), in: Capsule())
+        .padding(.horizontal, 10).frame(minHeight: 34)
+        .background(.quaternary, in: Capsule())
         .overlay {
             if searching { Capsule().strokeBorder(.tint, lineWidth: 2) }
         }
+        .contentShape(Capsule())
+        .onTapGesture { searching = true }
     }
 }
 
 struct NavigationCommands: Commands {
+    @AppStorage("immersivePlayback") private var immersivePlayback = true
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
 
@@ -188,6 +213,8 @@ struct NavigationCommands: Commands {
         CommandMenu("Playback") {
             Toggle("Playback Information", isOn: $controls.showingInfo)
                 .keyboardShortcut("i").disabled(!browser.canShowInfo)
+            Toggle("Immersive Playback", isOn: $immersivePlayback)
+                .keyboardShortcut("i", modifiers: [.command, .shift])
             Toggle("Keep on Top", isOn: $controls.floating)
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             Divider()

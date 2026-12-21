@@ -11,13 +11,15 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var url: URL?
     @Published private(set) var loading = false
     @Published private(set) var progress = 0.0
+    @Published private(set) var fullscreenState = WKWebView.FullscreenState.notInFullscreen
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var failure: String?
     private var retryURL = home
 
     var isPlayer: Bool { NetflixURL.isPlayer(url) }
-    var canShowInfo: Bool { isPlayer && failure == nil }
+    // Element fullscreen moves the web view to a separate WebKit-owned window.
+    var canShowInfo: Bool { isPlayer && failure == nil && fullscreenState == .notInFullscreen }
 
     var title: String {
         if isPlayer { return "Now Watching" }
@@ -37,6 +39,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         webView.underPageBackgroundColor = .black
         webView.publisher(for: \.url).removeDuplicates().assign(to: &$url)
         webView.publisher(for: \.isLoading).removeDuplicates().assign(to: &$loading)
+        webView.publisher(for: \.fullscreenState).removeDuplicates().assign(to: &$fullscreenState)
         webView.publisher(for: \.estimatedProgress).removeDuplicates().assign(to: &$progress)
         webView.publisher(for: \.canGoBack).removeDuplicates().assign(to: &$canGoBack)
         webView.publisher(for: \.canGoForward).removeDuplicates().assign(to: &$canGoForward)
@@ -84,6 +87,21 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             return
         }
         decisionHandler(.allow)
+    }
+
+    private var sidebarVisible = true
+
+    // A new document needs its own sheet. History changes inside the same
+    // document are handled by CinemaWindow's URL observation.
+    func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+        updateCatalogue(sidebarVisible: sidebarVisible)
+    }
+
+    func updateCatalogue(sidebarVisible: Bool) {
+        self.sidebarVisible = sidebarVisible
+        guard webView.url?.host == "www.netflix.com" else { return }
+        webView.evaluateJavaScript(CatalogueChrome.script(sidebarVisible: sidebarVisible),
+                                   in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

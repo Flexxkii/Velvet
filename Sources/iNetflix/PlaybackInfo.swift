@@ -1,12 +1,10 @@
 import SwiftUI
-import WebKit
 import Playback
 
 struct QualityButton: View {
-    let webView: WKWebView
+    let reading: Reading
     let showQuality: Bool
     @Binding var showingInfo: Bool
-    @State private var reading = Reading()
 
     var body: some View {
         Button {
@@ -28,34 +26,22 @@ struct QualityButton: View {
         .popover(isPresented: $showingInfo, arrowEdge: .bottom) {
             PlaybackInfo(reading: reading)
         }
-        .task(id: showQuality || showingInfo) {
-            guard showQuality || showingInfo else {
-                reading = Reading()
-                return
-            }
-            while !Task.isCancelled {
-                let info = try? await webView.evaluateJavaScript(
-                    PlayerReadout.script, in: nil, contentWorld: .defaultClient) as? [String: String]
-                guard !Task.isCancelled else { return }
-                let update = Reading(info ?? [:])
-                if update != reading { reading = update }
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
     }
 }
 
-private struct Reading: Equatable {
+struct Reading: Equatable {
     let stats: PlaybackStats?
     let width: Int?
     let height: Int?
     let state: String?
+    let playingVideo: Bool
 
     init(_ data: [String: String] = [:]) {
         stats = data["report"].flatMap(PlaybackStats.init)
         width = stats?.width ?? data["width"].flatMap(Int.init)
         height = stats?.height ?? data["height"].flatMap(Int.init)
-        state = stats?.renderingState ?? data["state"]
+        state = data["state"] ?? stats?.renderingState
+        playingVideo = data["state"] == "Playing"
     }
 
     var resolution: String? {
