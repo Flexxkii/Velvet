@@ -770,10 +770,20 @@ final class CinemaWebView: WKWebView {
 struct PlayerView: NSViewRepresentable {
     let browser: Browser
     let controls: WindowControls
-    func makeNSView(context: Context) -> WKWebView {
-        browser.webView.controls = controls
-        browser.webView.owner = browser
-        return browser.webView
+
+    func makeNSView(context: Context) -> NSView {
+        // WebKit swaps the web view for a placeholder during element fullscreen.
+        // Keep SwiftUI layout on the container so a pause can't resize the
+        // detached player to match the original window.
+        let container = NSView()
+        let player = browser.webView
+        player.controls = controls
+        player.owner = browser
+        player.frame = container.bounds
+        player.autoresizingMask = [.width, .height]
+        container.addSubview(player)
+        return container
     }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }

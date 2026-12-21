@@ -5,6 +5,42 @@ import WebKit
 
 @MainActor
 struct WindowControlsTests {
+    @Test func fullscreenPlayerKeepsItsFrameDuringWindowLayout() throws {
+        _ = NSApplication.shared
+        let browser = Browser()
+        let controls = WindowControls()
+        let host = NSHostingView(rootView: PlayerView(browser: browser, controls: controls))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let player = browser.webView
+        let parent = try #require(player.superview)
+        try #require(player.frame.size == host.bounds.size)
+
+        // WebKit swaps in a placeholder while the player is in its fullscreen window.
+        let placeholder = NSView(frame: player.frame)
+        placeholder.autoresizingMask = player.autoresizingMask
+        parent.replaceSubview(player, with: placeholder)
+        let fullscreen = NSView(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
+        fullscreen.addSubview(player)
+        player.frame = fullscreen.bounds
+
+        // A playback update can lay out the original window while the player is away.
+        window.setContentSize(NSSize(width: 900, height: 548))
+        host.layoutSubtreeIfNeeded()
+        #expect(player.superview === fullscreen)
+        #expect(player.frame == fullscreen.bounds)
+        #expect(placeholder.frame.size == host.bounds.size)
+
+        parent.replaceSubview(placeholder, with: player)
+        player.frame = placeholder.frame
+        window.setContentSize(NSSize(width: 760, height: 450))
+        host.layoutSubtreeIfNeeded()
+        #expect(player.window === window)
+        #expect(player.frame.size == host.bounds.size)
+    }
+
     @Test func miniPlayerCorrectsAHeightClampedByThePreviousLayout() async throws {
         _ = NSApplication.shared
         let suite = "MiniLayout-\(UUID())"
