@@ -1,0 +1,44 @@
+# Contributing to Velvet
+
+## Report a problem
+
+[Open an issue](https://github.com/Flexxkii/Velvet/issues/new?template=bug.yml) with your macOS version, the version in **Velvet → About Velvet**, and the steps that reproduce the problem. Include what you expected and what happened. For playback issues, say which window mode you used and whether the same action works in **Browse Netflix**.
+
+Keep account details, cookies, profile names, library exports and screenshots of the Netflix diagnostics overlay out of public issues. For stream problems, **Playback Information → Copy** provides the measurements without the title or viewing position.
+
+## Find the right code
+
+| Area | Start here |
+| --- | --- |
+| App, menus and windows | [VelvetApp.swift](Sources/Velvet/VelvetApp.swift) and [WindowControls.swift](Sources/Velvet/WindowControls.swift) |
+| WebKit and player state | [Browser.swift](Sources/Velvet/Browser.swift) and [PlaybackSession.swift](Sources/Velvet/PlaybackSession.swift) |
+| Netflix links, page readers and playback measurements | [Sources/Playback](Sources/Playback) |
+| Library and per-profile settings | [LibraryData.swift](Sources/Velvet/LibraryData.swift) and [ViewerPreferences.swift](Sources/Velvet/ViewerPreferences.swift) |
+| Bundle, sandbox and icon | [Packaging](Packaging) |
+
+Open [Package.swift](Package.swift) in Xcode. Velvet has no third-party package dependencies. The [build instructions](README.md#build-and-run) list the toolchain requirements.
+
+## Test a change
+
+Run these commands from the repository root.
+
+```sh
+swift test -c release
+./build.sh
+```
+
+The [Playback tests](Tests/PlaybackTests) and [app tests](Tests/VelvetTests) run without a Netflix account. For changes to a page reader, use a small synthetic example and include a case where Netflix omits or changes the expected control. Keep real account data and page dumps out of fixtures.
+
+For interface changes, open `build/Velvet.app` and check the affected view. For playback changes, describe the modes you tried and which parts you could verify. See the [user guide](docs/guide.md#checking-stream-quality) for measurement steps.
+
+**Local data** · Builds use the same bundle identifier as the installed app. Export any library you want to keep before testing sign-out or data removal. Signing out clears Velvet’s local profile records.
+
+## Open a pull request
+
+Fork the repository, make a focused change on a branch and open a pull request against `main`. Explain the user-visible difference and include your test results. A cropped preview with personal details removed helps reviewers check visual changes.
+
+## Package a local build
+
+After `./build.sh`, run `./package.sh` to create a versioned DMG and ZIP in `build/`. The script mounts the DMG read-only, extracts the ZIP, verifies each signature, compares both copies with the app and prints SHA-256 checksums. The local signature is ad hoc. These builds are unnotarized.
+
+To regenerate [AppIcon.icns](Packaging/AppIcon.icns) from [AppIcon.svg](Packaging/AppIcon.svg), install librsvg and run `./Packaging/icon.sh` on macOS.

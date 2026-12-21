@@ -1,0 +1,23 @@
+name: Bug report
+description: Help reproduce a problem in Velvet.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Omit profile names, account details, cookies, library exports and raw Netflix diagnostics. You can copy stream measurements from **Playback Information → Copy**.
+  - type: input
+    id: versions
+    attributes:
+      label: Velvet and macOS versions
+      description: Check Velvet → About Velvet and Apple menu → About This Mac.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce the problem?
+      description: For playback issues, include the window mode and whether the same action works in Browse Netflix.
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true

@@ -2,6 +2,8 @@
 
 ## Velvet 1.0.0
 
+These checksums identify the local test builds. Rebuilding the app creates new archives with different checksums.
+
 The renamed app uses the same macOS bundle identifier and sandbox. After relaunch, Home showed the same signed-in profile and exact resume position. The sidebar, app menu and About panel all showed Velvet. All 242 release tests passed across 34 suites. Both packaged copies passed signature checks and matched the app in `build/Velvet.app`.
 
 | File | SHA-256 |
@@ -9,7 +11,7 @@ The renamed app uses the same macOS bundle identifier and sandbox. After relaunc
 | Velvet-1.0.0.dmg | `6ce13791d7aedb9ea98377d61e582c0b0b83bec5c1a7041af1c796e7a95c3cf5` |
 | Velvet-1.0.0.zip | `82690b22ecbc8ef2beae987505b4048bd8ae909cd393fbe30dd8aed33d5a80d6` |
 
-The playback measurements below predate the rename. Git revision `dc8d8f8` records the original filenames and checksums.
+The playback measurements below predate the rename. Git revision [`a825f75`](https://github.com/Flexxkii/Velvet/commit/a825f75a6a5458893b46630813b990d538755711) records the original filenames and checksums.
 
 ## Original 1.0.0 release
 
@@ -391,7 +393,7 @@ Codex implemented and tested the window and integrated contributions from the ic
 
 ## Original prototype
 
-Tested on 21 December 2026 using revision `054d4c6` on macOS 27.3, Apple M5 Pro, built-in 3024 × 1964 Liquid Retina XDR display and AC power. The app opened Netflix directly in the system WKWebView with the default user agent. The user signed into the app and selected the profile.
+Tested on 21 December 2026 using revision [`174937e`](https://github.com/Flexxkii/Velvet/commit/174937e54738602b3c45a2f02f61c868a2791786) on macOS 27.3, Apple M5 Pro, built-in 3024 × 1964 Liquid Retina XDR display and AC power. The app opened Netflix directly in the system WKWebView with the default user agent. The user signed into the app and selected the profile.
 
 ### Active video
 

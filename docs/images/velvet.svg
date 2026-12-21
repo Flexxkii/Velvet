@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="336" viewBox="0 0 1280 336" role="img" aria-labelledby="name">
+  <title id="name">Velvet · Netflix for macOS</title>
+  <defs>
+    <clipPath id="frame"><rect width="1280" height="336" rx="26"/></clipPath>
+    <radialGradient id="sky" cx="73%" cy="69%" r="62%" gradientTransform="translate(0 -.45) scale(1 1.65)">
+      <stop stop-color="#ff945c"/><stop offset=".19" stop-color="#fc3850"/><stop offset=".43" stop-color="#9d123a"/><stop offset=".72" stop-color="#330e29"/><stop offset="1" stop-color="#100e1c"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff5dc"/><stop offset=".56" stop-color="#ffbf8e"/><stop offset="1" stop-color="#ff8065"/>
+    </linearGradient>
+    <linearGradient id="shade">
+      <stop stop-color="#0d0e19"/><stop offset=".28" stop-color="#0f0d1b" stop-opacity=".85"/><stop offset=".66" stop-color="#18091a" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="lake" cx=".73" cy="0" r=".55" gradientTransform="scale(1 1.65)">
+      <stop stop-color="#ff674e"/><stop offset=".23" stop-color="#d11e44"/><stop offset=".48" stop-color="#6c0d34"/><stop offset="1" stop-color="#210d26"/>
+    </radialGradient>
+    <linearGradient id="cloud"><stop stop-color="#ffafb0" stop-opacity="0"/><stop offset=".5" stop-color="#ff8e86"/><stop offset="1" stop-color="#ff8e86" stop-opacity="0"/></linearGradient>
+    <path id="pine" d="M0 0L-3 11 -1 10 -6 19 -3 18 -8 26 -4 25 -10 34 -5 33 -12 42 -6 41 -14 50 -2 48 -2 53 2 53 2 48 14 50 6 41 11 42 5 32 10 34 4 25 8 26 3 18 6 19 1 10 3 11Z"/>
+    <g id="grove">
+      <use xlink:href="#pine" transform="translate(-12 14) scale(.8)"/>
+      <use xlink:href="#pine" transform="translate(-3 27) scale(.59)"/>
+      <use xlink:href="#pine" transform="translate(7 5) scale(1.05)"/>
+      <use xlink:href="#pine" transform="translate(16 21) scale(.7)"/>
+      <use xlink:href="#pine" transform="translate(27 11) scale(.87)"/>
+      <use xlink:href="#pine" transform="translate(36 32) scale(.55)"/>
+    </g>
+    <path id="star" d="M0 -4Q.4 -.3 3 0Q.4 .3 0 4Q-.4 .3 -3 0Q-.4 -.3 0 -4Z"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="336" fill="url(#sky)"/>
+    <g fill="#ffe0d7" opacity=".8">
+      <use xlink:href="#star" x="606" y="46"/><use xlink:href="#star" x="1202" y="42"/>
+      <use xlink:href="#star" x="817" y="79"/><use xlink:href="#star" x="1083" y="32"/>
+      <circle cx="488" cy="59" r="1"/><circle cx="543" cy="30" r=".9"/><circle cx="667" cy="84" r="1.1"/>
+      <circle cx="722" cy="34" r=".8"/><circle cx="865" cy="44" r="1.1"/><circle cx="899" cy="17" r=".8"/>
+      <circle cx="1168" cy="56" r="1"/><circle cx="779" cy="61" r=".9"/><circle cx="724" cy="72" r=".7"/>
+      <circle cx="1127" cy="90" r="1.1"/><circle cx="1268" cy="15" r="1"/><circle cx="1047" cy="54" r="1"/>
+    </g>
+    <circle cx="935" cy="166" r="94" fill="url(#sun)"/>
+    <path fill="url(#cloud)" opacity=".55" d="M680 154l196 -6 64 6zM948 133l131 -7 166 4zM929 158l197 -6 54 4zM688 108l73 -4 82 3z"/>
+    <!-- The far shore -->
+    <path fill="#d63449" d="M512 152L663 104 690 116 725 130 770 163 797 171 834 154 853 159 878 177 903 183 925 194 952 188 992 167 1009 173 1086 123 1197 169 1280 105V260H512Z"/>
+    <path fill="#a71b42" d="M476 186L650 141 702 173 756 160 813 186 828 186 880 205 909 202 935 209 978 190 1002 186 1050 163 1072 166 1126 128 1161 129 1212 89 1280 114V235H476Z"/>
+    <path fill="#741235" d="M442 119L575 79 670 135 695 137 732 165 765 176 791 193 820 198 879 223 919 230H442ZM966 230L1003 210 1030 206 1064 188 1120 166 1149 143 1225 118 1280 89V244Z"/>
+    <path fill="#4a102b" d="M373 127L523 114 588 130 622 159 679 168 733 192 771 211 821 222 851 232H373ZM1017 232L1060 219 1109 202 1173 170 1280 109V232Z"/>
+    <path fill="url(#lake)" d="M450 230H1280V336H450Z"/>
+    <path fill="#ffb57d" opacity=".72" d="M863 230h153l-112 3 74 1 -90 2 39 2 -23 2 62 1 -46 2 50 1 -76 3 51 1 -32 2 34 1 -14 2 53 1 -86 2 44 2 -23 2 35 1 -66 2 38 1 -20 2 54 2 -44 2 14 1 -30 2 56 1 -34 3 30 1 -50 2 22 2 7 1 -26 2 60 2 -90 1 56 -4 -49 -2 30 -1 -48 -2 41 -2 -36 -2 41 -2 -63 -1 49 -2 -30 -1 34 -4 -64 -2 43 -2 -21 -1 31 -2 -54 -1 36 -2 -32 -1 45 -2 -39 -1 43 -3 -59 -2 83 -3 -65 -2 32 -2 -52 -2 73 -2Z"/>
+    <path stroke="#ff96a0" opacity=".48" d="M787 244h60m14 0h9m125 -3h73m-23 5h66m-247 34h45m-117 -11h36m-51 -12h97m118 0h28m-111 39h60m7 -20h86m-36 -14h100m-294 41h93"/>
+    <g fill="#280e26">
+      <path d="M413 88L575 145 635 187 697 210 741 233 808 248 853 253H413ZM1038 246L1092 228 1150 196 1192 168 1280 154V246Z"/>
+      <use xlink:href="#grove" transform="translate(1135 193) scale(.44)"/><use xlink:href="#grove" transform="translate(1158 169) scale(.66)"/>
+      <use xlink:href="#grove" transform="translate(690 182) scale(.63)"/><use xlink:href="#grove" transform="translate(719 202) scale(.53)"/>
+    </g>
+    <g fill="#130d20">
+      <path d="M315 173L500 140 586 216 647 240 703 252 749 274 858 297 898 316 943 336H315ZM964 336L1042 296 1098 281 1141 248 1206 217 1280 175V336Z"/>
+      <use xlink:href="#grove" transform="translate(634 196) scale(1.07)"/><use xlink:href="#grove" transform="translate(681 221) scale(.74)"/>
+      <use xlink:href="#grove" transform="translate(720 239) scale(.66)"/><use xlink:href="#grove" transform="translate(755 252) scale(.55)"/>
+      <use xlink:href="#grove" transform="translate(795 264) scale(.47)"/><use xlink:href="#grove" transform="translate(820 267) scale(.58)"/>
+      <use xlink:href="#grove" transform="translate(1096 259) scale(.56)"/><use xlink:href="#grove" transform="translate(1126 221) scale(.8)"/>
+      <use xlink:href="#grove" transform="translate(1170 181) scale(1.2)"/><use xlink:href="#grove" transform="translate(1228 123) scale(1.9)"/>
+    </g>
+    <g fill="#0b0b16">
+      <path d="M1009 336L1106 307 1150 288 1257 260 1280 244V336Z"/>
+      <use xlink:href="#grove" transform="translate(1144 228) scale(1.3)"/>
+      <use xlink:href="#grove" transform="translate(1213 136) scale(2.85)"/>
+      <use xlink:href="#pine" transform="translate(1266 47) scale(4.4)"/>
+    </g>
+    <path fill="#53112b" d="M770 100q10 -1 15 6q6 -8 18 -8q-13 3 -18 13q-4 -8 -15 -11ZM813 119q6 -2 10 3q4 -5 10 -4q-5 1 -10 8q-3 -5 -10 -7ZM749 128q6 0 9 4q6 -6 13 -5q-8 2 -13 9q-3 -5 -9 -8Z"/>
+    <rect width="1280" height="336" fill="url(#shade)"/>
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif">
+      <text x="260" y="180" fill="#fff" font-weight="700" font-size="108" letter-spacing="-5">Velvet</text>
+      <text x="266" y="230" fill="#f3dbe5" font-size="32" font-weight="500" letter-spacing="-.45">Netflix for macOS</text>
+    </g>
+    <!-- Velvet's app icon, embedded so the SVG is self-contained on GitHub. -->
+    <g transform="translate(47 58) scale(.21484)">
+      <defs>
+        <path id="tile" d="M398 100H626C730 100 785 104 830 130C857 145 879 167 894 194C920 239 924 294 924 398V626C924 730 920 785 894 830C879 857 857 879 830 894C785 920 730 924 626 924H398C294 924 239 920 194 894C167 879 145 857 130 830C104 785 100 730 100 626V398C100 294 104 239 130 194C145 167 167 145 194 130C239 104 294 100 398 100Z"/>
+        <path id="play" d="M365 314C365 268 407 247 449 270L779 461C823 487 823 537 779 563L449 754C407 777 365 756 365 710Z"/>
+        <path id="fold" d="M365 314C365 268 407 247 449 270L779 461C804 476 814 498 811 519C806 494 776 490 745 507L365 726Z"/>
+        <linearGradient id="glass" x2=".28" y2="1">
+          <stop stop-color="#343644"/><stop offset=".54" stop-color="#14131f"/><stop offset="1" stop-color="#080810"/>
+        </linearGradient>
+        <radialGradient id="halo" cx=".51" cy=".52" r=".55">
+          <stop stop-color="#ee173c" stop-opacity=".46"/><stop offset=".58" stop-color="#9d0029" stop-opacity=".23"/><stop offset="1" stop-color="#c50012" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="edge" x2=".35" y2="1">
+          <stop stop-color="white" stop-opacity=".5"/><stop offset=".3" stop-color="white" stop-opacity=".1"/><stop offset=".82" stop-color="#ffacbe" stop-opacity=".03"/><stop offset="1" stop-color="white" stop-opacity=".24"/>
+        </linearGradient>
+        <linearGradient id="front" x1="0" x2="1" y1="0" y2=".6">
+          <stop stop-color="#ff795d"/><stop offset=".35" stop-color="#ff352e"/><stop offset=".84" stop-color="#ff0f32"/><stop offset="1" stop-color="#e50026"/>
+        </linearGradient>
+        <linearGradient id="back" x1=".2" y1="1" x2=".8" y2=".42">
+          <stop stop-color="#ff002b"/><stop offset=".52" stop-color="#d60033"/><stop offset="1" stop-color="#82001d"/>
+        </linearGradient>
+        <linearGradient id="blade" x2=".48" y2="1">
+          <stop stop-color="#ff6353"/><stop offset=".34" stop-color="#ff1237"/><stop offset=".72" stop-color="#c30138"/><stop offset="1" stop-color="#ff2645"/>
+        </linearGradient>
+        <linearGradient id="glint" x2=".65" y2="1">
+          <stop stop-color="#ffe2c9" stop-opacity=".95"/><stop offset=".52" stop-color="#ffad8b" stop-opacity=".23"/><stop offset="1" stop-color="#ff7a7a" stop-opacity=".65"/>
+        </linearGradient>
+        <filter id="shadow" x="-.25" y="-.25" width="1.5" height="1.5"><feGaussianBlur stdDeviation="13"/></filter>
+        <clipPath id="mask"><use xlink:href="#play"/></clipPath>
+      </defs>
+      <use xlink:href="#tile" transform="translate(0 11)" opacity=".34" filter="url(#shadow)"/>
+      <use xlink:href="#tile" fill="url(#glass)"/>
+      <use xlink:href="#tile" fill="url(#halo)"/>
+      <use xlink:href="#tile" transform="translate(2 2) scale(.99609375)" stroke="url(#edge)" stroke-width="4" fill="none"/>
+      <g transform="translate(-8 0)">
+        <path d="M227 348Q227 304 273 329L558 492Q586 512 558 532L273 695Q227 720 227 676Z" fill="url(#blade)" stroke="url(#glint)" stroke-width="3"/>
+        <use xlink:href="#play" fill="#270011" transform="translate(-12 14)" opacity=".76" filter="url(#shadow)"/>
+        <use xlink:href="#play" fill="url(#back)"/>
+        <use xlink:href="#fold" fill="url(#front)" clip-path="url(#mask)"/>
+        <use xlink:href="#play" fill="none" stroke="url(#glint)" stroke-width="4"/>
+      </g>
+    </g>
+  </g>
+</svg>
