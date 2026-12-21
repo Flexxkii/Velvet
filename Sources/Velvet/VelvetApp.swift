@@ -20,7 +20,9 @@ struct VelvetApp: App {
     var body: some Scene {
         Window("Velvet", id: "player") {
             ZStack {
-                if browser.accessLocked {
+                if !lock.ready {
+                    ProgressView("Checking App Lock…").frame(minWidth: 320, minHeight: 180)
+                } else if browser.accessLocked {
                     LockScreen(lock: lock, browser: browser)
                 } else {
                     CinemaWindow(browser: browser, controls: controls, timer: timer, recent: actions.history,
@@ -31,6 +33,10 @@ struct VelvetApp: App {
                 }
             }
                 .environment(updates)
+                .task {
+                    await lock.prepare()
+                    if lock.ready, !lock.enabled, !Task.isCancelled { browser.unlockContent() }
+                }
                 .task { await updates.checkAtLaunch() }
                 .onAppear {
                     actions.browser = browser

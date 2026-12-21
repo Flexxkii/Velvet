@@ -15,41 +15,78 @@ final class AppLock: ObservableObject {
     private static let idleKey = "lockMinutes"
     static let delays = [1, 5, 15, 30, 60]
     private static let appDomain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
-    @Published private(set) var enabled: Bool
+    @Published private(set) var enabled = true
+    @Published private(set) var ready = false
+    @Published private(set) var storageFailed = false
     @Published var idleMinutes: Int {
         didSet { defaults.set(idleMinutes, forKey: Self.idleKey) }
     }
-    var managed: Bool { defaults.objectIsForced(forKey: Self.key) }
+    var managed: Bool { forcedPolicy() != nil }
     var idleManaged: Bool { defaults.objectIsForced(forKey: Self.idleKey) }
     @Published private(set) var checking = false
     @Published private(set) var failed = false
     private let defaults: UserDefaults
+    private let storage: any AppLockStorage
+    private let forcedPolicy: @MainActor () -> Bool?
+    private let legacyEnabled: Bool
+    private var needsEnrollment = false
     private let authenticate: @MainActor (String) async -> Bool
     private var generation = 0
     private var lastInput = ContinuousClock.now
 
-    // Honor managed policy and saved settings, ignoring temporary launch preferences.
-    static func isRequired(defaults: UserDefaults = .standard, domain: String = appDomain) -> Bool {
-        if defaults.objectIsForced(forKey: key) { return defaults.bool(forKey: key) }
-        return defaults.persistentDomain(forName: domain)?[key] as? Bool ?? false
-    }
-
     init(defaults: UserDefaults = .standard, domain: String = AppLock.appDomain,
+         storage: any AppLockStorage = KeychainAppLock(), forcedPolicy: (@MainActor () -> Bool?)? = nil,
          authenticate: @escaping @MainActor (String) async -> Bool = { reason in
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return false }
         return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
     }) {
         self.defaults = defaults
+        self.storage = storage
+        self.forcedPolicy = forcedPolicy ?? {
+            defaults.objectIsForced(forKey: AppLock.key) ? defaults.bool(forKey: AppLock.key) : nil
+        }
         self.authenticate = authenticate
-        enabled = Self.isRequired(defaults: defaults, domain: domain)
+        let saved = defaults.persistentDomain(forName: domain)
+        legacyEnabled = saved?[Self.key].map { $0 as? Bool ?? true } ?? false
         let minutes = defaults.objectIsForced(forKey: Self.idleKey) ? defaults.integer(forKey: Self.idleKey)
-            : defaults.persistentDomain(forName: domain)?[Self.idleKey] as? Int ?? 15
+            : saved?[Self.idleKey] as? Int ?? 15
         idleMinutes = minutes == 0 || Self.delays.contains(minutes) ? minutes : 15
     }
 
+    func prepare() async {
+        guard !ready else { return }
+        await resolveEnrollment()
+        ready = true
+    }
+
+    private func resolveEnrollment() async {
+        storageFailed = false
+        needsEnrollment = false
+        if let policy = forcedPolicy() {
+            enabled = policy
+            return
+        }
+        do {
+            switch try await storage.read() {
+            case .enabled: enabled = true
+            case .disabled: enabled = false
+            case .neverConfigured:
+                // Only installations predating Keychain enrollment use this preference.
+                enabled = legacyEnabled
+                needsEnrollment = legacyEnabled
+            case .needsRepair:
+                enabled = true
+                needsEnrollment = true
+            }
+        } catch {
+            enabled = true
+            storageFailed = true
+        }
+    }
+
     private func verify(_ reason: String) async -> Bool {
-        guard !checking else { return false }
+        guard ready, !checking else { return false }
         checking = true
         failed = false
         let attempt = generation
@@ -63,13 +100,34 @@ final class AppLock: ObservableObject {
 
     func setEnabled(_ value: Bool) async {
         guard !managed, enabled != value, await verify(value ? "Enable Velvet App Lock" : "Turn off Velvet App Lock") else { return }
-        defaults.set(value, forKey: Self.key)
-        enabled = value
+        checking = true
+        defer { checking = false }
+        await persist(value)
     }
 
-    func unlock(_ browser: Browser) async {
-        guard browser.accessLocked, await verify("Unlock Velvet") else { return }
-        browser.unlockContent()
+    private func persist(_ value: Bool) async {
+        guard !managed else { return }
+        do {
+            try await storage.write(value)
+            // Older versions still consult this preference. Never use it to
+            // override a Keychain record, even when it is missing or malformed.
+            defaults.set(value, forKey: Self.key)
+            enabled = value
+            needsEnrollment = false
+            storageFailed = false
+        } catch {
+            storageFailed = true
+        }
+    }
+
+    func authorizeUnlock() async -> Bool {
+        guard await verify("Unlock Velvet") else { return false }
+        checking = true
+        defer { checking = false }
+        let attempt = generation
+        if storageFailed { await resolveEnrollment() }
+        if needsEnrollment, generation == attempt, !Task.isCancelled { await persist(true) }
+        return generation == attempt && !storageFailed && !needsEnrollment && !Task.isCancelled
     }
 
     func lock(_ browser: Browser, controls: WindowControls, session: PlaybackSession, menuBar: MenuBarController) {
@@ -139,7 +197,12 @@ struct LockScreen: View {
             Image(systemName: "lock.fill").font(.system(size: 35)).foregroundStyle(.secondary)
             Text("Velvet is locked").font(.title2.bold())
             if lock.failed { Text("Authentication didn’t finish. Try again.").foregroundStyle(.secondary) }
-            Button("Unlock Velvet") { Task { await lock.unlock(browser) } }
+            if lock.storageFailed { Text("Check your login keychain and try again.") }
+            Button("Unlock Velvet") {
+                Task {
+                    if browser.accessLocked, await lock.authorizeUnlock() { browser.unlockContent() }
+                }
+            }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(lock.checking)
         }
@@ -166,6 +229,7 @@ struct PrivacySettings: View {
                 }.disabled(lock.idleManaged)
             }
             if lock.failed { Text("Authentication didn’t finish. Your setting is unchanged.").foregroundStyle(.secondary) }
+            if lock.storageFailed { Text("Velvet couldn’t save App Lock in Keychain. Please try again.").foregroundStyle(.secondary) }
         } header: { Text("App Lock") } footer: {
             Text("Unlock with Touch ID or your Mac’s sign-in method. The app also locks when your Mac locks. Watching a video keeps the idle timer paused.")
         }
