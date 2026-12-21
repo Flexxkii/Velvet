@@ -15,33 +15,114 @@ enum Appearance: String, CaseIterable {
 }
 
 struct Preferences: View {
+    let history: WatchHistory
+    let browser: Browser
     @AppStorage("appearance") private var appearance = Appearance.dark
+    @AppStorage("resumeAtLaunch") private var resumeAtLaunch = false
+    @AppStorage("rememberTitles") private var rememberTitles = true
     @AppStorage("autoHideSidebar") private var autoHideSidebar = true
     @AppStorage("immersivePlayback") private var immersivePlayback = true
     @AppStorage("immersiveDelay") private var immersiveDelay = 2.5
     @AppStorage("pauseWhenMinimized") private var pauseWhenMinimized = true
+    @AppStorage("pauseWhenLocked") private var pauseWhenLocked = true
+    @AppStorage("pauseWhenHeadphonesDisconnect") private var pauseHeadphones = false
+    @AppStorage("preventDisplaySleep") private var preventSleep = true
     @AppStorage("nowPlaying") private var nowPlaying = true
     @AppStorage("showQuality") private var showQuality = true
+    @AppStorage("autoRetry") private var autoRetry = false
+    @AppStorage("retryLimit") private var retryLimit = 1
+    @AppStorage("quitAfterSleepTimer") private var quitAfterTimer = false
+    @AppStorage("miniPlayerSize") private var miniSize = MiniPlayerSize.medium
+    @AppStorage("miniPlayerCorner") private var miniCorner = MiniPlayerCorner.bottomRight
+    @AppStorage("miniPlayerSnap") private var miniSnap = true
+    @State private var confirmClear = false
 
     var body: some View {
+        TabView {
+            general.tabItem { Label("General", systemImage: "gearshape") }
+            playback.tabItem { Label("Playback", systemImage: "play.circle") }
+            mini.tabItem { Label("Mini Player", systemImage: "pip") }
+            interface.tabItem { Label("Interface", systemImage: "sidebar.left") }
+            advanced.tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 456)
+    }
+
+    private var general: some View {
         Form {
-            Section("Window") {
+            Section("Appearance") {
                 Picker("Appearance", selection: $appearance) {
-                    ForEach(Appearance.allCases, id: \.self) { style in
-                        Text(style.rawValue).tag(style)
-                    }
+                    ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .labelsHidden().pickerStyle(.segmented)
             }
             Section {
-                Toggle("Hide the sidebar when a title starts", isOn: $autoHideSidebar)
+                Toggle("Resume the last title on launch", isOn: $resumeAtLaunch)
+                    .disabled(!rememberTitles)
                 Toggle("Pause when minimized", isOn: $pauseWhenMinimized)
-                Toggle("Show video quality in the toolbar", isOn: $showQuality)
+            } header: { Text("Window") } footer: {
+                Text("Resume uses Continue Watching once Netflix shows the matching profile.")
+            }
+            Section {
                 Toggle("Show in Now Playing", isOn: $nowPlaying)
-            } header: {
-                Text("Playback")
             } footer: {
-                Text("Now Playing shares the current title and playback progress with macOS for media keys and Control Center.")
+                Text("Share the current title and playback progress with macOS for media keys and Control Center.")
+            }
+        }
+    }
+
+    private var playback: some View {
+        Form {
+            Section {
+                Toggle("Automatically retry interrupted playback", isOn: $autoRetry)
+                Picker("Retry limit per title", selection: $retryLimit) {
+                    ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
+                }
+                .disabled(!autoRetry)
+            } header: { Text("Recovery") } footer: {
+                Text("Retry stalled video after a countdown and resume interrupted playback after waking or reconnecting.")
+            }
+            Section("While watching") {
+                Toggle("Pause when the Mac locks", isOn: $pauseWhenLocked)
+                Toggle("Pause when headphones disconnect", isOn: $pauseHeadphones)
+                Toggle("Keep the display awake", isOn: $preventSleep)
+            }
+            Section {
+                Toggle("Quit when the sleep timer ends", isOn: $quitAfterTimer)
+            } footer: {
+                Text("Set a duration or choose the end of the episode in Playback → Sleep Timer.")
+            }
+        }
+    }
+
+    private var mini: some View {
+        Form {
+            Section {
+                Picker("Size", selection: $miniSize) {
+                    ForEach(MiniPlayerSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Corner", selection: $miniCorner) {
+                    ForEach(MiniPlayerCorner.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Toggle("Snap near screen corners", isOn: $miniSnap)
+            } header: { Text("Floating window") } footer: {
+                Text("The player keeps the video’s aspect ratio and remembers your last size and position.")
+            }
+            Section("Controls") {
+                LabeledContent("Enter or exit Mini Player", value: "⇧⌘M")
+                Text("Move the pointer over the video to play, pause, skip 10 seconds or choose a window size.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var interface: some View {
+        Form {
+            Section("Navigation") {
+                Toggle("Hide the sidebar when a title starts", isOn: $autoHideSidebar)
+                Toggle("Show video quality in the toolbar", isOn: $showQuality)
             }
             Section {
                 Toggle("Immersive playback", isOn: $immersivePlayback)
@@ -51,14 +132,36 @@ struct Preferences: View {
                     }
                 }
                 .disabled(!immersivePlayback)
-            } header: {
-                Text("Window controls")
-            } footer: {
-                Text("With the sidebar closed, move the pointer to the top edge or pause to reveal the controls.")
+            } header: { Text("Window controls") } footer: {
+                Text("With the sidebar closed, move the pointer to the top edge or pause to reveal controls.")
             }
+            LabeledContent("Show keyboard shortcuts", value: "⌘/")
         }
-        .formStyle(.grouped)
-        .frame(width: 446)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var advanced: some View {
+        Form {
+            Section {
+                Toggle("Remember the last title per profile", isOn: $rememberTitles)
+                    .onChange(of: rememberTitles) {
+                        if !rememberTitles { resumeAtLaunch = false; history.clear() }
+                    }
+                Button("Clear Local History…") { confirmClear = true }
+                    .confirmationDialog("Clear Continue Watching for all profiles on this Mac?", isPresented: $confirmClear) {
+                        Button("Clear Local History", role: .destructive) {
+                            history.clear(whileWatching: browser.isPlayer ? browser.url?.path : nil)
+                        }
+                    } message: { Text("Your Netflix account history will stay unchanged.") }
+            } header: { Text("Continue Watching") } footer: {
+                Text("This Mac stores one title and its progress for each recognized profile. Turning this off clears all local entries.")
+            }
+            Section("Diagnostics") {
+                LabeledContent("Playback Information", value: "⌘I")
+                LabeledContent("Netflix diagnostics", value: "⌃⌥⇧D")
+                Text("Open Netflix diagnostics during playback for codec and bitrate details. Export measurements from Playback Information.")
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("Reload Netflix", value: "⌘R")
+        }
     }
 }

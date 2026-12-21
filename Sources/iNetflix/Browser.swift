@@ -17,6 +17,11 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var canGoForward = false
     @Published private(set) var failure: String?
     private var retryURL = home
+    private var pendingPosition: (point: ResumePoint, onlyAtStart: Bool, document: Int)?
+    private var seekAttempts = 0
+    @Published var sheet: AppSheet?
+    var failedPlayer: Bool { failure != nil && NetflixURL.isPlayer(retryURL) }
+    var requestedPath: String? { failedPlayer ? retryURL.path : (isPlayer ? url?.path : nil) }
 
     var isPlayer: Bool { NetflixURL.isPlayer(url) }
     // Element fullscreen moves the web view to a separate WebKit-owned window.
@@ -33,6 +38,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = true
         config.websiteDataStore = .default()
+        config.userContentController.addUserScript(WKUserScript(
+            source: PlayerReadout.shortcuts, injectionTime: .atDocumentStart,
+            forMainFrameOnly: true, in: .defaultClient))
         webView = CinemaWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -48,6 +56,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func load(_ destination: URL) {
+        pendingPosition = nil
         failure = nil
         webView.load(URLRequest(url: destination))
     }
@@ -63,14 +72,56 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         if failure != nil { load(retryURL) } else { webView.reload() }
     }
 
+    func resume(_ title: RecentTitle) {
+        if title.url.path == url?.path, isPlayer, failure == nil {
+            transport(.play)
+        } else {
+            load(title.url)
+            pendingPosition = (title.point, true, document + 1)
+        }
+    }
+
+    func retry(at point: ResumePoint?) {
+        reload()
+        if let point { pendingPosition = (point, false, document + 1) }
+    }
+
+    /// Avoid persisting startup samples over the saved position while
+    /// WebKit is still preparing its seekable range.
+    func applyingPosition(to sample: Reading) -> Bool {
+        guard let pendingPosition else { return false }
+        guard document >= pendingPosition.document else { return true }
+        let point = pendingPosition.point
+        guard document == pendingPosition.document, isPlayer, url?.path == point.path, seekAttempts < 5 else {
+            self.pendingPosition = nil
+            return false
+        }
+        guard sample.playingVideo, let seconds = sample.position, let duration = sample.duration else { return true }
+        guard abs(duration - point.duration) < 2, abs(seconds - point.position) >= 5,
+              !pendingPosition.onlyAtStart || seconds <= 5 else {
+            self.pendingPosition = nil
+            return false
+        }
+        seekAttempts += 1
+        webView.callAsyncJavaScript(PlayerReadout.restore, arguments: [
+            "seconds": point.position, "length": point.duration,
+            "onlyAtStart": pendingPosition.onlyAtStart, "expectedPath": point.path
+        ], in: nil, in: .defaultClient) { [weak self, document] result in
+            guard let self, document == self.document, self.pendingPosition?.point == point else { return }
+            if case .success(let value) = result, value as? Bool == true { self.pendingPosition = nil }
+        }
+        return true
+    }
+
     func transport(_ command: TransportCommand) {
         guard isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
+        if command == .backward || command == .forward { pendingPosition = nil }
         webView.callAsyncJavaScript(PlayerReadout.transport,
             arguments: ["action": command.rawValue, "expectedPath": url.path],
             in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    func pauseForMinimize() {
+    func pausePlayback() {
         guard isPlayer, failure == nil, webView.url == url else { return }
         webView.pauseAllMediaPlayback(completionHandler: nil)
     }
@@ -108,6 +159,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     // document are handled by CinemaWindow's URL observation.
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
         document += 1
+        seekAttempts = 0
+        if let pendingPosition, view.url?.path != pendingPosition.point.path { self.pendingPosition = nil }
         updateCatalogue(sidebarVisible: sidebarVisible)
     }
 
@@ -122,9 +175,19 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         failure = nil
     }
 
+    static func message(for error: Error) -> String {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet: "Your Mac is offline. Reconnect to load Netflix."
+        case .networkConnectionLost: "The connection to Netflix was interrupted. Check your connection and try again."
+        case .timedOut: "Netflix took too long to respond. Try again in a moment."
+        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: "This network couldn’t reach Netflix. Check your connection."
+        default: error.localizedDescription
+        }
+    }
+
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: any Error) {
-        if (error as NSError).code != NSURLErrorCancelled { failure = error.localizedDescription }
+        if (error as NSError).code != NSURLErrorCancelled { failure = Self.message(for: error) }
     }
 
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
@@ -138,6 +201,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 
 final class CinemaWebView: WKWebView {
     weak var controls: WindowControls?
+    weak var owner: Browser?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Netflix consumes modified F and M as full screen and mute. Route Mac
@@ -145,6 +209,14 @@ final class CinemaWebView: WKWebView {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
         if fullscreenState == .notInFullscreen, let controls {
+            if key == "f", flags == [.control, .command], !controls.miniPlayer {
+                if !event.isARepeat { window?.toggleFullScreen(nil) }
+                return true
+            }
+            if flags == .command, let owner, key == "/" || key == "l" {
+                if !event.isARepeat { owner.sheet = key == "/" ? .shortcuts : .link }
+                return true
+            }
             if flags == .command && key == "f" {
                 controls.focusSearch()
                 return true
@@ -167,6 +239,7 @@ struct PlayerView: NSViewRepresentable {
     let controls: WindowControls
     func makeNSView(context: Context) -> WKWebView {
         browser.webView.controls = controls
+        browser.webView.owner = browser
         return browser.webView
     }
     func updateNSView(_ view: WKWebView, context: Context) {}

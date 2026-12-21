@@ -16,15 +16,46 @@ package enum PlayerReadout {
         const candidates = [...document.querySelectorAll('video')].filter(v => v instanceof HTMLVideoElement && visible(v));
         const video = candidates.find(v => v.videoWidth && v.videoHeight);
         const pending = !video && candidates.find(v => !v.paused || v.networkState === HTMLMediaElement.NETWORK_LOADING);
+        const skipButton = forward => document.querySelector(forward
+            ? '[data-uia="control-forward10"],button[aria-label="Seek forward" i]'
+            : '[data-uia="control-back10"],button[aria-label="Seek back" i]');
         const blocked = video?.seeking || video?.error || pending?.error ||
             [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [data-uia="player-error"]')].some(visible);
         """#
 
-    // Passed to callAsyncJavaScript with arguments rather than interpolating
-    // user or page data. Use Netflix's own button whenever it is available.
-    package static let transport = #"""
-        \#(player)
-        if (!video || location.pathname !== expectedPath || !['play','pause','toggle'].includes(action)) return false;
+    // Commands share one implementation for the menu, media keys, keyboard and Mini Player.
+    private static let perform = #"""
+        if (!video || location.pathname !== expectedPath) return false;
+        if (action === 'forward' || action === 'backward') {
+            if (blocked || !Number.isFinite(video.duration)) return false;
+            const forward = action === 'forward';
+            // A direct currentTime jump outside the current segment can leave
+            // Netflix waiting for a decoder. Let its player request the segment.
+            const skip = skipButton(forward);
+            if (skip?.disabled || skip?.getAttribute('aria-disabled') === 'true') return false;
+            if (skip && visible(skip)) {
+                skip.click();
+            } else {
+                // Netflix removes transport buttons after inactivity. Send this
+                // user command to the active player through its arrow shortcut.
+                const key = forward ? 'ArrowRight' : 'ArrowLeft';
+                const keyCode = forward ? 39 : 37;
+                const event = {key, code:key, keyCode, which:keyCode, view:window, bubbles:true, cancelable:true};
+                video.dispatchEvent(new KeyboardEvent('keydown', event));
+                video.dispatchEvent(new KeyboardEvent('keyup', event));
+            }
+            return true;
+        }
+        if (action === 'mute') {
+            video.muted = !video.muted;
+            return true;
+        }
+        if (action === 'volumeUp' || action === 'volumeDown') {
+            video.volume = Math.max(0, Math.min(1, video.volume + (action === 'volumeUp' ? 0.1 : -0.1)));
+            if (action === 'volumeUp') video.muted = false;
+            return true;
+        }
+        if (!['play','pause','toggle'].includes(action)) return false;
         const play = action === 'toggle' ? video.paused : action === 'play';
         if (play !== video.paused) return true;
         const button = document.querySelector(play ? '[data-uia="control-play-pause-play"]'
@@ -35,6 +66,66 @@ package enum PlayerReadout {
         else if (play) await video.play();
         else video.pause();
         return true;
+        """#
+
+    package static let transport = player + "\n" + perform
+
+    // Only restore an interrupted video if the new player has the same path,
+    // a matching running time and an already buffered segment.
+    package static let restore = #"""
+        \#(player)
+        if (!video || blocked || video.ended || location.pathname !== expectedPath ||
+            !Number.isFinite(video.duration) || Math.abs(video.duration - length) > 2 ||
+            !Number.isFinite(seconds) || seconds < 5 || seconds >= video.duration ||
+            Math.abs(video.currentTime - seconds) < 5 || (onlyAtStart && video.currentTime > 5)) return false;
+        for (let i = 0; i < video.buffered.length; i++) {
+            if (video.buffered.start(i) <= seconds && seconds < video.buffered.end(i)) {
+                video.currentTime = seconds;
+                return true;
+            }
+        }
+        return false;
+        """#
+
+    // Register before the page does so one key cannot trigger two player
+    // commands. WebKit routes editable fields and Netflix menus as usual.
+    package static let shortcuts = #"""
+        (() => {
+            if (location.origin !== 'https://www.netflix.com') return;
+            window.addEventListener('keydown', event => {
+                if (!/^\/watch\/\d+$/.test(location.pathname) || event.defaultPrevented ||
+                    event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.isComposing) return;
+                const target = event.target;
+                if (target?.isContentEditable || target?.closest?.(
+                    'input,textarea,select,[role="textbox"],[role="combobox"],[role="menu"],[role="listbox"],[role="slider"],[role="dialog"]')) return;
+                if (event.key === ' ' && target?.closest?.('button,a,[role="button"]')) return;
+                const action = ({' ':'toggle',arrowleft:'backward',arrowright:'forward',arrowup:'volumeUp',
+                    arrowdown:'volumeDown',m:'mute',f:'fullscreen'})[event.key.toLowerCase()];
+                if (!action) return;
+                const expectedPath = location.pathname;
+                const run = async () => {
+                    \#(player)
+                    if (!video || blocked) return;
+                    if (action === 'backward' || action === 'forward') {
+                        const skip = skipButton(action === 'forward');
+                        if (!skip || !visible(skip)) return; // Route the actual arrow key to Netflix when controls fade.
+                    }
+                    if (action === 'fullscreen') {
+                        const button = document.querySelector('[data-uia^="control-fullscreen"]');
+                        if (!button || button.disabled) return; // Netflix handles F when its controls are hidden.
+                        event.preventDefault();
+                        event.stopImmediatePropagation();
+                        if (!event.repeat) button.click();
+                        return;
+                    }
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    if (event.repeat && (action === 'toggle' || action === 'mute')) return;
+                    \#(perform)
+                };
+                run().catch(() => {});
+            }, true);
+        })()
         """#
 
     // Only public title, timeline and visible measurements leave the page.
@@ -53,6 +144,8 @@ package enum PlayerReadout {
                     if (Number.isFinite(video.duration)) result.duration = String(video.duration);
                     result.rate = String(video.playbackRate);
                 }
+                if (video?.seeking) result.seeking = '1';
+                if (video?.error || pending?.error) result.mediaError = '1';
                 if (blocked) result.blocked = '1';
                 else if (pending || !document.querySelector('[data-uia^="control-play-pause"], [data-uia="controls-standard"]'))
                     result.startupPending = '1';
