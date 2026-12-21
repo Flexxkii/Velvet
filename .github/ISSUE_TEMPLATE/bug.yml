@@ -4,7 +4,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        This report will be public. Omit profile names, account details, cookies, library exports and raw Netflix diagnostics. You can copy stream measurements from **Playback Information → Copy**.
+        **Bug reports are public.** If you suspect a security vulnerability, [report it privately](https://github.com/Flexxkii/Velvet/security/advisories/new).
+
+        Omit profile names, account details, cookies, library exports and raw Netflix diagnostics. You can copy stream measurements from **Playback Information → Copy**.
   - type: input
     id: versions
     attributes:

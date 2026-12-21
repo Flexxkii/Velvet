@@ -2,6 +2,8 @@
 
 ## Report a problem
 
+If you suspect a security vulnerability, follow the [security policy](SECURITY.md) to report it privately.
+
 [Open an issue](https://github.com/Flexxkii/Velvet/issues/new?template=bug.yml) with your macOS version, the version in **Velvet → About Velvet**, and the steps that reproduce the problem. Include what you expected and what happened. For playback issues, say which window mode you used and whether the same action works in **Browse Netflix**.
 
 Keep account details, cookies, profile names, library exports and screenshots of the Netflix diagnostics overlay out of public issues. For stream problems, **Playback Information → Copy** provides the measurements without the title or viewing position.

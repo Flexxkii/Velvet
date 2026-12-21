@@ -102,6 +102,8 @@ Velvet keeps its library, bookmarks, notes and preferences locally. **Private Vi
 
 ## Contributing
 
+[Report a security vulnerability privately](SECURITY.md).
+
 [Report a bug](https://github.com/Flexxkii/Velvet/issues/new?template=bug.yml) or read the [contribution guide](CONTRIBUTING.md) for a map of the code and the test commands. Please keep account details and raw Netflix diagnostics out of public issues.
 
 [MIT license](LICENSE) © 2026 Flexxkii. Velvet is an unofficial app with no affiliation to or endorsement from Netflix.
