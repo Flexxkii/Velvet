@@ -34,6 +34,8 @@ struct CinemaProfile {
     let exit: CinemaExit?
     let delay: Double?
     let surround: CinemaSurround
+    let dimStrength: Double
+    let keepVisible: Bool
     var dim: Bool { surround != .off }
 
     static func key(_ field: String, _ id: String) -> String { "cinema_\(id)_\(field)" }
@@ -43,6 +45,8 @@ struct CinemaProfile {
             exit = nil
             delay = nil
             surround = .off
+            dimStrength = 0.65
+            keepVisible = false
             return
         }
         exit = defaults.string(forKey: Self.key("exit", id)).flatMap(CinemaExit.init)
@@ -51,6 +55,9 @@ struct CinemaProfile {
         // v0.8 stored a Boolean. Keep the existing choice until the first edit.
         surround = defaults.string(forKey: Self.key("surround", id)).flatMap(CinemaSurround.init)
             ?? (defaults.bool(forKey: Self.key("dim", id)) ? .dim : .off)
+        let strength = defaults.double(forKey: Self.key("dimStrength", id))
+        dimStrength = (0.25...0.9).contains(strength) ? strength : 0.65
+        keepVisible = defaults.bool(forKey: Self.key("keepVisible", id))
     }
 }
 
@@ -70,6 +77,8 @@ struct CinemaDisplaySettings: View {
     @AppStorage private var exit: String
     @AppStorage private var delay: Double
     @AppStorage private var surround: CinemaSurround
+    @AppStorage private var dimStrength: Double
+    @AppStorage private var keepVisible: Bool
 
     init(screen: CinemaDisplay) {
         self.screen = screen
@@ -77,6 +86,8 @@ struct CinemaDisplaySettings: View {
         _delay = AppStorage(wrappedValue: 0.0, CinemaProfile.key("delay", screen.id))
         _surround = AppStorage(wrappedValue: CinemaProfile(screenID: screen.id).surround,
                                CinemaProfile.key("surround", screen.id))
+        _dimStrength = AppStorage(wrappedValue: 0.65, CinemaProfile.key("dimStrength", screen.id))
+        _keepVisible = AppStorage(wrappedValue: false, CinemaProfile.key("keepVisible", screen.id))
     }
 
     var body: some View {
@@ -112,5 +123,11 @@ struct CinemaDisplaySettings: View {
             ForEach(CinemaSurround.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.segmented)
+        if surround == .dim {
+            Slider(value: $dimStrength, in: 0.25...0.9, step: 0.05) {
+                Text("Dim by \(dimStrength.formatted(.percent))")
+            }
+        }
+        Toggle("Keep this display visible when watching on another", isOn: $keepVisible)
     }
 }

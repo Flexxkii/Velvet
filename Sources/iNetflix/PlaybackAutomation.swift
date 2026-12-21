@@ -31,6 +31,10 @@ struct PlaybackAutomation {
 
     mutating func cancel() {
         if let countdown { handled.insert(countdown.cue) }
+        suspend()
+    }
+
+    mutating func suspend() {
         countdown = nil
         prompt = nil
     }

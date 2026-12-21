@@ -294,6 +294,9 @@ struct MiniPlayerOverlay: View {
 
     private var options: some View {
         Menu {
+            Button("Enter Cinema Mode", systemImage: "film", action: controls.toggleCinema)
+            Button("Enter Full Screen", systemImage: "arrow.up.left.and.arrow.down.right", action: controls.toggleFullScreen)
+            Divider()
             Picker("Controls", selection: $layout) {
                 ForEach(MiniPlayerControls.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }

@@ -31,9 +31,6 @@ struct Sidebar: View {
     @ObservedObject var browser: Browser
     @ObservedObject var controls: WindowControls
     @ObservedObject var history: WatchHistory
-    @State private var term = ""
-    @FocusState private var searching: Bool
-
     private enum Destination: Hashable { case web(Catalogue), local(LibrarySection) }
 
     private var selection: Binding<Destination?> {
@@ -42,9 +39,9 @@ struct Sidebar: View {
             return Catalogue(url: browser.url).map(Destination.web)
         }, set: { destination in
             guard let destination else { return }
-            searching = false
             switch destination {
             case .web(let page): browser.open(page)
+            case .local(.search): browser.showSearch()
             case .local(let section): browser.showLibrary(section)
             }
         })
@@ -62,16 +59,16 @@ struct Sidebar: View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
                     .help("Universal Search (⌘K)")
             }
-            .padding(.horizontal, 14).padding(.top, 8)
+            .padding(.horizontal, 14).padding(.vertical, 8)
 
-            searchField
-                .padding(.horizontal, 14)
-                .padding(.top, 12).padding(.bottom, 8)
+
 
             List(selection: selection) {
                 Section("Discover") {
                     itemLabel("Home", symbol: "house", shortcut: "⌘0", selected: browser.library == .home)
                         .tag(Destination.local(.home))
+                    itemLabel("Search", symbol: "magnifyingglass", shortcut: "⌘F", selected: browser.library == .search)
+                        .tag(Destination.local(.search))
                     ForEach(Catalogue.allCases.filter { $0 != .library }) { item in
                         row(item)
                     }
@@ -113,6 +110,10 @@ struct Sidebar: View {
             }.buttonStyle(.plain).padding(.top, 6)
                 .help("Pause local viewing and search history. Netflix can still record activity.")
                 .accessibilityValue(history.privateViewing ? "On" : "Off")
+            Button { browser.showProfiles() } label: {
+                itemLabel("Switch Profile", symbol: "person.2", shortcut: nil)
+                    .padding(.horizontal, 20).padding(.top, 6).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("Open the Netflix profile menu")
             SettingsLink {
                 itemLabel("Settings", symbol: "gearshape", shortcut: "⌘,")
                     .padding(.horizontal, 20)
@@ -121,14 +122,6 @@ struct Sidebar: View {
             }
             .buttonStyle(.plain)
             .help("iNetflix settings (⌘,)")
-        }
-        .task(id: controls.searchRequested) {
-            guard controls.searchRequested else { return }
-            searching = true
-            controls.searchRequested = false
-        }
-        .onChange(of: browser.url, initial: true) {
-            if !searching { term = Catalogue.query(in: browser.url) ?? "" }
         }
     }
 
@@ -162,45 +155,6 @@ struct Sidebar: View {
             .accessibilityHidden(true)
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Search Netflix", text: $term)
-                .textFieldStyle(.plain)
-                .accessibilityLabel("Search Netflix")
-                .focused($searching)
-                .onSubmit {
-                    guard let url = Catalogue.search(term) else { return }
-                    searching = false
-                    history.recordSearch(term)
-                    browser.load(url)
-                }
-                .onExitCommand {
-                    term = Catalogue.query(in: browser.url) ?? ""
-                    searching = false
-                    browser.webView.window?.makeFirstResponder(browser.webView)
-                }
-            if !term.isEmpty {
-                Button("Clear search", systemImage: "xmark.circle.fill") {
-                    term = ""
-                    searching = true
-                }
-                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
-                .help("Clear search")
-            } else if !searching {
-                shortcutHint("⌘F")
-            }
-        }
-        .padding(.horizontal, 10).frame(minHeight: 34)
-        .background(.quaternary, in: Capsule())
-        .overlay {
-            if searching { Capsule().strokeBorder(.tint, lineWidth: 2) }
-        }
-        .contentShape(Capsule())
-        .onTapGesture { searching = true }
-    }
 }
 
 struct NavigationCommands: Commands {
@@ -250,12 +204,13 @@ struct NavigationCommands: Commands {
             }
             Divider()
             Button("Back", action: browser.back).keyboardShortcut("[")
-                .disabled(!browser.canGoBack && browser.library == nil)
+                .disabled(!browser.canGoBack && !browser.hasReturnSection && browser.library == nil)
             Button("Forward", action: browser.forward).keyboardShortcut("]")
                 .disabled(!browser.canGoForward || browser.library != nil)
             Button("Reload", action: browser.reload).keyboardShortcut("r")
             Divider()
-            Button("Search Netflix", action: controls.focusSearch).keyboardShortcut("f")
+            Button("Search…", action: browser.showSearch).keyboardShortcut("f").disabled(!canPresent)
+            Button("Switch Profile…", action: browser.showProfiles).disabled(!canPresent)
             ForEach(Array(Catalogue.allCases.enumerated()), id: \.element) { index, item in
                 Button(item.name) { browser.open(item) }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
@@ -309,7 +264,7 @@ struct NavigationCommands: Commands {
             Button(controls.miniPlayer ? "Exit Mini Player" : "Enter Mini Player",
                    action: controls.toggleMiniPlayer)
                 .keyboardShortcut(shortcuts.shortcut(.mini))
-                .disabled(!available || !browser.canShowInfo || controls.fullScreen || controls.cinemaMode)
+                .disabled(!available || !browser.canShowInfo || controls.minimized)
             if controls.miniPlayer {
                 Menu("Mini Player Size") {
                     ForEach(MiniPlayerSize.allCases, id: \.self) { size in
@@ -338,7 +293,7 @@ struct NavigationCommands: Commands {
 
 extension WindowControls {
     func canToggleCinema(in browser: Browser) -> Bool {
-        !browser.accessLocked && (cinemaMode || (browser.canShowInfo && !miniPlayer && !fullScreen &&
-            !minimized && browser.sheet == nil && browser.fullscreenState == .notInFullscreen))
+        !browser.accessLocked && (cinemaMode || browser.canShowInfo) &&
+            !minimized && browser.sheet == nil && browser.fullscreenState == .notInFullscreen
     }
 }

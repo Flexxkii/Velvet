@@ -16,6 +16,12 @@ final class SleepTimer: ObservableObject {
     private var episodeMinutes: Int?
     private var nextEpisode: (previous: String, until: ContinuousClock.Instant)?
 
+    // Published minutes can be stale during wake. Check the deadline again
+    // at dispatch, including while waiting to catch a Netflix transition.
+    var permitsAdvance: Bool {
+        !endsWithEpisode && nextEpisode == nil && (deadline.map { $0 - now() > .seconds(60) } ?? true)
+    }
+
     init(now: @escaping () -> ContinuousClock.Instant = { .now },
          quitIfRequested: @escaping @MainActor () -> Void = {
              if UserDefaults.standard.bool(forKey: "quitAfterSleepTimer") { NSApp.terminate(nil) }
@@ -75,7 +81,8 @@ final class SleepTimer: ObservableObject {
         quitIfRequested()
     }
 
-    func observe(path: String?, state: String? = nil, position: Double? = nil, duration: Double? = nil) {
+    func observe(path: String?, state: String? = nil, position: Double? = nil, duration: Double? = nil,
+                 postplay: Bool = false) {
         let previous = self.path
         self.path = path
         let available = path != nil && state != "Ended"
@@ -114,11 +121,12 @@ final class SleepTimer: ObservableObject {
                 if path != pending.previous { onExpire?() }
             }
         }
+        if postplay { nearCredits = true }
         if let position, let duration, duration > 0 {
             episodeMinutes = Int(exactly: ceil(max(0, duration - position) / 60))
             if endsWithEpisode, remainingMinutes != episodeMinutes { remainingMinutes = episodeMinutes }
-            nearCredits = (state == "Playing" || state == "Buffering")
-                && position >= duration - min(300, duration * 0.15)
+            nearCredits = postplay || ((state == "Playing" || state == "Buffering")
+                && position >= duration - min(300, duration * 0.15))
         }
     }
 }

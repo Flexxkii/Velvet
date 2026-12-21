@@ -6,6 +6,7 @@ struct TitleDetails: View {
     @ObservedObject var browser: Browser
     @ObservedObject var history: WatchHistory
     let request: PreviewRequest
+    @AppStorage("hideSpoilers") private var hideSpoilers = false
     @State private var details: PreviewInfo?
     @State private var choices: [String] = []
     @State private var busy = true
@@ -47,7 +48,7 @@ struct TitleDetails: View {
                         if !details.description.isEmpty {
                             Text(details.description).font(.body).lineSpacing(3).textSelection(.enabled)
                         }
-                        if !details.episodes.isEmpty || details.canChoose {
+                        if !browser.isPlayer && (!details.episodes.isEmpty || details.canChoose) {
                             Divider()
                             episodeList(details)
                         }
@@ -87,7 +88,12 @@ struct TitleDetails: View {
                     }
                 }
                 HStack {
-                    if details?.canPlay == true {
+                    if browser.isPlayer {
+                        Button("Open & Play", systemImage: "play.fill") {
+                            guard valid else { return }
+                            run(.play)
+                        }.buttonStyle(.borderedProminent).tint(.red).disabled(busy)
+                    } else if details?.canPlay == true {
                         Button(details?.resume == true ? "Resume" : "Play", systemImage: "play.fill") { run(.play) }
                             .buttonStyle(.borderedProminent).tint(.red).disabled(busy)
                     }
@@ -126,7 +132,7 @@ struct TitleDetails: View {
             ForEach(info.episodes) { ep in
                 Button { run(.episode(ep.id)) } label: {
                     HStack(alignment: .center, spacing: 14) {
-                        TitleArt(url: RecentTitle.imageURL(ep.artwork) ?? request.item.artwork)
+                        TitleArt(url: hideSpoilers ? nil : (RecentTitle.imageURL(ep.artwork) ?? request.item.artwork), symbol: "eye.slash")
                             .frame(width: 128, height: 72)
                             .overlay(alignment: .bottom) {
                                 if let value = episodeProgress(ep, info) {
@@ -139,7 +145,7 @@ struct TitleDetails: View {
                                 Spacer()
                                 Text(ep.length).foregroundStyle(.secondary)
                             }
-                            if !ep.summary.isEmpty { Text(ep.summary).foregroundStyle(.secondary).lineLimit(3) }
+                            if !hideSpoilers && !ep.summary.isEmpty { Text(ep.summary).foregroundStyle(.secondary).lineLimit(3) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "play.circle").font(.title2).foregroundStyle(.secondary)
                     }.padding(.vertical, 3).contentShape(Rectangle())
@@ -170,6 +176,25 @@ struct TitleDetails: View {
     private func perform(_ action: Operation) async {
         defer { if !Task.isCancelled { busy = false } }
         message = nil
+        if browser.isPlayer && !request.play {
+            if action == .play, valid {
+                let origin = browser.library ?? .home
+                browser.load(Browser.home)
+                browser.showLibrary(origin)
+                for _ in 0..<90 {
+                    if Task.isCancelled || browser.sheet != .title { return }
+                    if valid && !browser.loading && !browser.isPlayer { break }
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                guard valid, !browser.isPlayer else { message = "Return to Netflix to confirm your profile."; return }
+                await perform(.open)
+                if valid, details?.canPlay == true { await play() }
+            } else {
+                details = browser.homeState.preview(request)
+                message = "You can queue this title while watching. Opening it in Netflix will leave the current video."
+            }
+            return
+        }
         switch action {
         case .open:
             for _ in 0..<90 {
@@ -213,6 +238,8 @@ struct TitleDetails: View {
                let result = try? JSONDecoder().decode(PreviewInfo.self, from: Data(text.utf8)),
                season == nil || result.season == season {
                 details = result
+                browser.search.annotate(request.item, details: result)
+                browser.homeState.storePreview(result, request: request)
                 if previous == text {
                     rememberSeason(result)
                     if result.canPlay && (!result.description.isEmpty || !result.episodes.isEmpty) { return }

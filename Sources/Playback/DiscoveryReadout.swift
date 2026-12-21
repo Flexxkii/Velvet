@@ -1,7 +1,7 @@
 /// Read the rendered catalogue in the isolated client world. No player APIs,
 /// hidden state, account data, signed image URLs or navigation parameters.
 package enum DiscoveryReadout {
-    private static let common = #"""
+    static let common = #"""
         const allowed = location.origin === 'https://www.netflix.com' &&
             /^\/(browse|latest|search|title)(\/|$)/.test(location.pathname);
         const shown = el => {
@@ -36,6 +36,19 @@ package enum DiscoveryReadout {
         };
         const gated = () => first(document, '.profiles-gate-container,[data-uia*="profile-gate"],[data-uia="profiles-gate"],input[type=password],input[type=email],input[autocomplete=username],input[autocomplete=one-time-code]');
         const controls = 'button,[role="button"],a[href]';
+        const searchMetadata = (scope, exclude) => {
+            const labels = selector => [...scope.querySelectorAll(selector)]
+                .filter(n => shown(n) && (!exclude || !n.closest(exclude)) &&
+                    (!n.href || n.origin === location.origin)).map(label);
+            const types = labels('[data-uia="title-type"],[data-uia="video-type"],.title-type,.duration,.year-and-duration,[data-uia="duration"]');
+            const genres = labels('[data-uia="genre"],[data-uia="genres"],.genre,.genres,a[href*="/browse/genre/"]')
+                .flatMap(t => t.split(/[,·]/)).map(clean).filter(g => g && g.length <= 50 && !/[:/?#]/.test(g));
+            const series = types.some(t=>/^(?:tv show|series|limited series|\d+\s+(?:seasons?|episodes?))$/i.test(t)) ||
+                genres.some(g=>/\b(?:TV Shows|TV Series)$/i.test(g));
+            const film = types.some(t=>/^(?:movie|film|feature film)$/i.test(t)) ||
+                genres.some(g=>/\b(?:Movies|Films)$/i.test(g));
+            return {format:film === series ? '' : series ? 'series' : 'film', genres:[...new Set(genres)].slice(0,8)};
+        };
         """#
 
     package static let rows = #"""
@@ -195,6 +208,7 @@ package enum DiscoveryReadout {
         const length = meta.match(/\b(?:limited series|\d+\s*(?:seasons?|episodes?|parts?|volumes?))\b/i)?.[0] ||
             lines.slice(0,12).find(t=>/^(?:\d+\s*h(?:\s*\d+\s*m)?|\d+\s*(?:min|m))$/i.test(t)) || '';
         return JSON.stringify({description:description.slice(0,700),year,length,maturity:maturity.slice(0,18),formats,
+            ...searchMetadata(root, episodeSelector + ',' + related),
             artwork:artwork(root),season:current.slice(0,120),canChoose:!!picker,canPlay:!!play,
             resume:/resume|continue watching/i.test(label(play)+" "+text(play)),watchPath:pathOf(play).startsWith('/watch/') ? pathOf(play) : '',
             episodes:episodes.filter(e=>e.title && e.number)});

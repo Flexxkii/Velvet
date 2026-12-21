@@ -2,81 +2,41 @@
   <title>iNetflix</title>
   <defs>
     <path id="tile" d="M398 100H626C730 100 785 104 830 130C857 145 879 167 894 194C920 239 924 294 924 398V626C924 730 920 785 894 830C879 857 857 879 830 894C785 920 730 924 626 924H398C294 924 239 920 194 894C167 879 145 857 130 830C104 785 100 730 100 626V398C100 294 104 239 130 194C145 167 167 145 194 130C239 104 294 100 398 100Z"/>
-    <linearGradient id="graphite" x2=".28" y2="1">
-      <stop stop-color="#2d2c30"/>
-      <stop offset=".52" stop-color="#17161a"/>
-      <stop offset="1" stop-color="#08080b"/>
+    <path id="play" d="M365 314C365 268 407 247 449 270L779 461C823 487 823 537 779 563L449 754C407 777 365 756 365 710Z"/>
+    <path id="fold" d="M365 314C365 268 407 247 449 270L779 461C804 476 814 498 811 519C806 494 776 490 745 507L365 726Z"/>
+    <linearGradient id="glass" x2=".28" y2="1">
+      <stop stop-color="#343644"/><stop offset=".54" stop-color="#14131f"/><stop offset="1" stop-color="#080810"/>
     </linearGradient>
-    <linearGradient id="rim" x2="0" y2="1">
-      <stop stop-color="#fafafa" stop-opacity=".32"/>
-      <stop offset=".23" stop-color="#aaaaac" stop-opacity=".12"/>
-      <stop offset=".9" stop-color="#959598" stop-opacity=".08"/>
-      <stop offset="1" stop-color="#88888a" stop-opacity=".21"/>
-    </linearGradient>
-    <filter id="shadow" x="-.1" y="-.1" width="1.2" height="1.2">
-      <feGaussianBlur stdDeviation="11"/>
-    </filter>
-    <path id="loop" fill-rule="evenodd" d="M308 286.83A62 62 0 0 1 401 233.14L791 458.31A62 62 0 0 1 791 565.69L401 790.86A62 62 0 0 1 308 737.17ZM430 390.76V633.24L640 512Z"/>
-    <path id="ribbon" d="M308 286.83A62 62 0 0 1 401 233.14L791 458.31C766 443.88 745 451.38 721 465.23L640 512L351 345.15C325 330.14 308 315 308 286.83Z"/>
-    <linearGradient id="top" gradientUnits="userSpaceOnUse" x1="347" y1="272" x2="708" y2="480">
-      <stop stop-color="#ff4925"/>
-      <stop offset=".25" stop-color="#ff2718"/>
-      <stop offset=".61" stop-color="#f30922"/>
-      <stop offset=".9" stop-color="#c3001c"/>
-      <stop offset="1" stop-color="#a50014"/>
-    </linearGradient>
-    <linearGradient id="lower" xlink:href="#top">
-      <stop stop-color="#ff2e1f"/>
-      <stop offset=".36" stop-color="#ff101e"/>
-      <stop offset=".8" stop-color="#da001e"/>
-      <stop offset="1" stop-color="#8f0019"/>
-    </linearGradient>
-    <linearGradient id="left" xlink:href="#top">
-      <stop stop-color="#d00425"/>
-      <stop offset=".4" stop-color="#ff112b"/>
-      <stop offset=".67" stop-color="#ed001d"/>
-      <stop offset=".92" stop-color="#b50017"/>
-      <stop offset="1" stop-color="#940012"/>
-    </linearGradient>
-    <linearGradient id="surface" gradientUnits="userSpaceOnUse" x1="525" y1="304" x2="464" y2="410">
-      <stop stop-color="#ffb28e" stop-opacity=".34"/>
-      <stop offset=".16" stop-color="#ff875a" stop-opacity=".16"/>
-      <stop offset=".49" stop-color="#ff5c3c" stop-opacity="0"/>
-      <stop offset=".96" stop-color="#660012" stop-opacity=".19"/>
-      <stop offset="1" stop-color="#ff8a75" stop-opacity=".26"/>
-    </linearGradient>
-    <linearGradient id="underlap" gradientUnits="userSpaceOnUse" x1="589" y1="424" x2="646" y2="523">
-      <stop stop-color="#45000e" stop-opacity="0"/>
-      <stop offset=".58" stop-color="#49000a" stop-opacity=".26"/>
-      <stop offset="1" stop-color="#420009" stop-opacity=".94"/>
-    </linearGradient>
-    <linearGradient id="glint" xlink:href="#top">
-      <stop stop-color="#ffd9bc" stop-opacity=".49"/>
-      <stop offset=".45" stop-color="#ffaaa1" stop-opacity=".13"/>
-      <stop offset="1" stop-color="#ff5b53" stop-opacity="0"/>
-    </linearGradient>
-    <radialGradient id="reflection" cx=".49" cy=".51" r=".48">
-      <stop stop-color="#cc1b1a" stop-opacity=".11"/>
-      <stop offset="1" stop-color="#d51a16" stop-opacity="0"/>
+    <radialGradient id="halo" cx=".51" cy=".52" r=".55">
+      <stop stop-color="#ee173c" stop-opacity=".46"/><stop offset=".58" stop-color="#9d0029" stop-opacity=".23"/><stop offset="1" stop-color="#c50012" stop-opacity="0"/>
     </radialGradient>
-    <g id="lighting">
-      <use xlink:href="#ribbon" fill="url(#surface)"/>
-      <use xlink:href="#ribbon" fill="url(#underlap)"/>
-      <use xlink:href="#ribbon" fill="none" stroke="url(#glint)" stroke-width="2.2"/>
-    </g>
+    <linearGradient id="edge" x2=".35" y2="1">
+      <stop stop-color="white" stop-opacity=".5"/><stop offset=".3" stop-color="white" stop-opacity=".1"/><stop offset=".82" stop-color="#ffacbe" stop-opacity=".03"/><stop offset="1" stop-color="white" stop-opacity=".24"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" x2="1" y1="0" y2=".6">
+      <stop stop-color="#ff795d"/><stop offset=".35" stop-color="#ff352e"/><stop offset=".84" stop-color="#ff0f32"/><stop offset="1" stop-color="#e50026"/>
+    </linearGradient>
+    <linearGradient id="back" x1=".2" y1="1" x2=".8" y2=".42">
+      <stop stop-color="#ff002b"/><stop offset=".52" stop-color="#d60033"/><stop offset="1" stop-color="#82001d"/>
+    </linearGradient>
+    <linearGradient id="blade" x2=".48" y2="1">
+      <stop stop-color="#ff6353"/><stop offset=".34" stop-color="#ff1237"/><stop offset=".72" stop-color="#c30138"/><stop offset="1" stop-color="#ff2645"/>
+    </linearGradient>
+    <linearGradient id="glint" x2=".65" y2="1">
+      <stop stop-color="#ffe2c9" stop-opacity=".95"/><stop offset=".52" stop-color="#ffad8b" stop-opacity=".23"/><stop offset="1" stop-color="#ff7a7a" stop-opacity=".65"/>
+    </linearGradient>
+    <filter id="shadow" x="-.25" y="-.25" width="1.5" height="1.5"><feGaussianBlur stdDeviation="13"/></filter>
+    <clipPath id="mask"><use xlink:href="#play"/></clipPath>
   </defs>
-  <use xlink:href="#tile" transform="translate(0 10)" opacity=".29" filter="url(#shadow)"/>
-  <use xlink:href="#tile" fill="url(#graphite)"/>
-  <use xlink:href="#tile" fill="none" transform="translate(2 2) scale(.99609375)" stroke="url(#rim)" stroke-width="4"/>
-  <use xlink:href="#tile" fill="url(#reflection)"/>
-  <g transform="translate(-12 0)">
-    <use xlink:href="#loop" transform="translate(0 14)" opacity=".65" filter="url(#shadow)"/>
-    <use xlink:href="#loop" fill="#aa0017"/>
-    <use xlink:href="#ribbon" fill="url(#top)"/>
-    <use xlink:href="#ribbon" fill="url(#lower)" transform="rotate(120 500 512)"/>
-    <use xlink:href="#ribbon" fill="url(#left)" transform="rotate(240 500 512)"/>
-    <use xlink:href="#lighting"/>
-    <use xlink:href="#lighting" transform="rotate(120 500 512)" opacity=".72"/>
-    <use xlink:href="#lighting" transform="rotate(240 500 512)" opacity=".56"/>
+  <use xlink:href="#tile" transform="translate(0 11)" opacity=".34" filter="url(#shadow)"/>
+  <use xlink:href="#tile" fill="url(#glass)"/>
+  <use xlink:href="#tile" fill="url(#halo)"/>
+  <use xlink:href="#tile" transform="translate(2 2) scale(.99609375)" stroke="url(#edge)" stroke-width="4" fill="none"/>
+  <g transform="translate(-8 0)">
+    <path d="M227 348Q227 304 273 329L558 492Q586 512 558 532L273 695Q227 720 227 676Z" fill="url(#blade)" stroke="url(#glint)" stroke-width="3"/>
+    <use xlink:href="#play" fill="#270011" transform="translate(-12 14)" opacity=".76" filter="url(#shadow)"/>
+    <use xlink:href="#play" fill="url(#back)"/>
+    <use xlink:href="#fold" fill="url(#front)" clip-path="url(#mask)"/>
+    <use xlink:href="#play" fill="none" stroke="url(#glint)" stroke-width="4"/>
   </g>
 </svg>

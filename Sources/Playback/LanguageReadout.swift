@@ -162,6 +162,7 @@ package enum LanguageReadout {
         let leaveOpen = false;
         try {
             if (muting && alreadyOpen) return 'busy';
+            if (action === 'replayEnd' && alreadyOpen) return 'waiting';
             if (!active() || ((action === 'restore' || replaying) && alreadyOpen)) return false;
             if (!await reveal() || !active()) return false;
             if (action === 'menu') { leaveOpen = true; return true; }

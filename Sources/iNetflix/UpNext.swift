@@ -1,11 +1,43 @@
 import SwiftUI
 
 struct QueuePlayback {
+    enum Choice { case queue, episode }
+
+    struct Episode: Equatable {
+        let title: String
+        let artwork: URL?
+    }
+
     struct Offer: Equatable {
-        let item: SavedTitle
-        let profile: String
+        let item: SavedTitle?
+        let profile: String?
         let path: String
         let countdown: Int?
+        let episode: Episode?
+        let primary: Choice
+        let watchCredits: Bool
+        let queueSeconds: Double?
+
+        var alternate: Choice? {
+            guard item != nil, episode != nil else { return nil }
+            return primary == .queue ? .episode : .queue
+        }
+
+        func name(_ choice: Choice) -> String {
+            switch choice {
+            case .episode: episode?.title ?? "Next Episode"
+            case .queue: item?.name ?? "Queued Title"
+            }
+        }
+
+        var artwork: URL? { primary == .episode ? episode?.artwork : item?.artwork }
+
+        var detail: String {
+            if primary == .episode { return "Next Episode" }
+            guard let queueSeconds, queueSeconds > 0 else { return "From Your Queue" }
+            let time = Duration.seconds(ceil(queueSeconds / 60) * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+            return "From Queue · \(time) left"
+        }
     }
 
     private(set) var offer: Offer?
@@ -15,6 +47,10 @@ struct QueuePlayback {
 
     mutating func cancel() {
         dismissed = true
+        suspend()
+    }
+
+    mutating func suspend() {
         offer = nil
         start = nil
     }
@@ -23,17 +59,22 @@ struct QueuePlayback {
     /// starts the autoplay countdown. Never count background time toward it.
     mutating func observe(path: String, profile: String?, next: SavedTitle?, state: String?,
                           remaining: Double?, postplay: Bool, allowed: Bool, automatic: Bool,
-                          now: TimeInterval) -> Offer? {
+                          now: TimeInterval, episode: Episode? = nil, advanceEpisodes: Bool = false,
+                          watchCredits: Bool = false, queueSeconds: Double? = nil) -> Offer? {
         let ended = state == "Ended"
-        guard !dismissed, allowed, let profile, let next, next.id != path,
+        let item = profile != nil && next?.id != path ? next : nil
+        let episode = postplay ? episode : nil
+        guard !dismissed, allowed, item != nil || episode != nil,
               ended || (state == "Playing" && (postplay || (0...20).contains(remaining ?? .infinity)))
-        else { offer = nil; start = nil; return nil }
+        else { suspend(); return nil }
 
-        if offer?.profile != profile || offer?.path != path || offer?.item.id != next.id ||
+        let primary: Choice = item != nil && (automatic || episode == nil || !advanceEpisodes) ? .queue : .episode
+        if offer?.profile != profile || offer?.path != path || offer?.item?.id != item?.id ||
+            offer?.primary != primary || (primary == .episode && offer?.episode?.title != episode?.title) ||
             !(0...2.5).contains(now - (lastTick ?? now)) { start = nil }
         lastTick = now
         let countdown: Int?
-        if automatic && (ended || postplay) {
+        if (primary == .queue ? automatic : advanceEpisodes) && (ended || postplay) {
             let since = start ?? now
             start = since
             countdown = max(0, 5 - Int(now - since))
@@ -41,7 +82,9 @@ struct QueuePlayback {
             start = nil
             countdown = nil
         }
-        let value = Offer(item: next, profile: profile, path: path, countdown: countdown)
+        let value = Offer(item: item, profile: profile, path: path, countdown: countdown,
+                          episode: episode, primary: primary, watchCredits: watchCredits,
+                          queueSeconds: item == nil ? nil : queueSeconds)
         offer = value
         return countdown == 0 ? value : nil
     }
@@ -49,28 +92,49 @@ struct QueuePlayback {
 
 struct QueueNotice: View {
     let offer: QueuePlayback.Offer
-    let play: () -> Void
+    let play: (QueuePlayback.Choice) -> Void
+    let watchCredits: () -> Void
     let cancel: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            if let art = offer.item.artwork {
-                TitleArt(url: art).frame(width: 84, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(offer.countdown.map { "Up Next in \($0)s" } ?? "Up Next")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Text(offer.item.name).font(.headline).lineLimit(2)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                if let art = offer.artwork {
+                    TitleArt(url: art).frame(width: 92, height: 52)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(offer.detail).font(.caption).foregroundStyle(.secondary)
+                    Text(offer.name(offer.primary)).font(.headline).lineLimit(2)
+                }
+                Spacer(minLength: 0)
                 if let seconds = offer.countdown {
-                    ProgressView(value: Double(seconds), total: 5).controlSize(.small)
-                        .accessibilityLabel("Time until playback")
+                    ProgressView(value: Double(seconds), total: 5)
+                        .progressViewStyle(.circular)
+                        .overlay { Text("\(seconds)").font(.caption.bold()).monospacedDigit() }
+                        .accessibilityLabel("Playing in \(seconds) seconds")
                 }
             }
-            Button("Play Now", action: play).buttonStyle(.borderedProminent)
-            Button("Cancel", action: cancel)
+            if let other = offer.alternate {
+                Button { play(other) } label: {
+                    Label("\(other == .episode ? "Next Episode" : "From Queue") · \(offer.name(other))",
+                          systemImage: other == .episode ? "forward.end.fill" : "text.line.first.and.arrowtriangle.forward")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.link)
+            }
+            HStack {
+                Button("Play Now") { play(offer.primary) }.buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Play \(offer.name(offer.primary)) now")
+                if offer.watchCredits { Button("Watch Credits", action: watchCredits) }
+                Spacer(minLength: 0)
+                Button(offer.countdown == nil ? "Dismiss" : "Cancel", action: cancel)
+                    .help("Dismiss Up Next and cancel iNetflix autoplay. Netflix may still advance.")
+            }
+            .controlSize(.small)
         }
-        .padding(14).frame(maxWidth: 540)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)).padding(16)
+        .padding(14).frame(maxWidth: 480)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)).padding(12)
     }
 }

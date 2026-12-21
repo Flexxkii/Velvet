@@ -42,6 +42,72 @@ struct PlayerReadoutTests {
         return try #require(value as? [String: String])
     }
 
+    @Test(.timeLimit(.minutes(1))) func loadingPercentageRequiresVisiblePlayerIndicatorWithoutPrompts() async throws {
+        let view = try await fixture("<div>60%</div><section></section>", on: "/watch/1")
+        _ = try await view.evaluateJavaScript("Object.defineProperty(document,'hidden',{value:false}); true",
+                                               in: nil, contentWorld: .defaultClient)
+        func percent(_ markup: String) async throws -> String? {
+            let script = "document.querySelector('section').innerHTML = '\(markup)';" +
+                PlayerReadout.script(includeDiagnostics: false, includeSession: true)
+            let data = try await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? [String: String]
+            return data?["loadingPercent"]
+        }
+        let spinner = "<div class=watch-video--loading-view>30%</div>"
+        #expect(try await percent(spinner) == "30")
+        #expect(try await percent("") == nil)
+        for obstruction in ["<input type=password>", "<div role=dialog>Allow</div>",
+                            "<button>New UI</button>", "<div class=profiles-gate-container>Select</div>"] {
+            #expect(try await percent(spinner + obstruction) == nil)
+        }
+        #expect(try await percent("<div class=loading-view hidden>30%</div>") == nil)
+        #expect(try await percent("<div class=loading-view>100%</div>") == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func networkErrorRequiresUnobstructedPlayer() async throws {
+        let view = try await fixture("<video></video>", on: "/watch/1")
+        let script = PlayerReadout.script(includeDiagnostics: false, includeSession: true)
+        func sample(_ setup: String) async throws -> String? {
+            let data = try await view.evaluateJavaScript(setup + ";" + script, in: nil, contentWorld: .defaultClient) as? [String: String]
+            return data?["networkError"]
+        }
+        let setup = """
+            Object.defineProperty(document,'hidden',{value:false});
+            const v = document.querySelector('video');
+            Object.defineProperties(v, {videoWidth:{value:1920}, videoHeight:{value:1080},
+                error:{value:{code:2}}})
+            """
+        #expect(try await sample(setup) == "1")
+        #expect(try await sample("v.error.code = 3") == nil)
+        #expect(try await sample("v.error.code = 2; document.body.insertAdjacentHTML('beforeend','<input type=password>')") == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func postplayMetadataAndCreditsButtonAreRevalidated() async throws {
+        let view = try await fixture("""
+            <video></video><button>Watch Credits</button>
+            <div data-uia="postplay"><h2>Chapter Two</h2><button>Next Episode</button>
+            <button id="credits">Watch Credits</button></div>
+            """, on: "/watch/1")
+        let setup = """
+            Object.defineProperty(document,'hidden',{value:false});
+            Object.defineProperties(document.querySelector('video'), {videoWidth:{value:3840}, videoHeight:{value:2160},
+                paused:{value:false}, readyState:{value:3}});
+            let clicks = 0;
+            credits.onclick = () => clicks++;
+            """
+        let data = try await view.evaluateJavaScript(setup + PlayerReadout.script(includeDiagnostics: false, includeSession: true),
+                                                     in: nil, contentWorld: .defaultClient) as? [String: String]
+        #expect(data?["nextTitle"] == "Chapter Two" && data?["watchCredits"] == "1")
+        func confirm(_ path: String) async throws -> Bool {
+            try await view.callAsyncJavaScript(PlayerCue.watchCredits, arguments: ["expectedPath": path],
+                                               in: nil, contentWorld: .defaultClient) as? Bool == true
+        }
+        #expect(try await !confirm("/watch/2"))
+        #expect(try await confirm("/watch/1"))
+        _ = try await view.evaluateJavaScript("credits.disabled=true", in: nil, contentWorld: .defaultClient)
+        #expect(try await !confirm("/watch/1"))
+        #expect(try await view.evaluateJavaScript("clicks", in: nil, contentWorld: .defaultClient) as? Int == 1)
+    }
+
     @Test(.timeLimit(.minutes(1))) func countsInterPollSeeksOnceAndReportsMuteSeparately() async throws {
         let view = try await fixture("<video></video>", on: "/watch/1")
         let script = PlayerReadout.script(includeDiagnostics: false, includeSession: true)

@@ -58,11 +58,9 @@ struct QuickAction: Identifiable {
                 Self(.transport(.forward), "Forward \(forward) Seconds", "goforward"),
                 Self(.transport(.mute), "Mute or Unmute", "speaker.slash", "M")
             ]
-            if !fullScreen && !cinema {
-                actions.append(Self(.mini, mini ? "Exit Mini Player" : "Enter Mini Player", "pip", shortcuts.label(.mini)))
-            }
+            actions.append(Self(.mini, mini ? "Exit Mini Player" : "Enter Mini Player", "pip", shortcuts.label(.mini)))
         }
-        if cinema || (player && !mini && !fullScreen) {
+        if cinema || (player && !mini) {
             actions.append(Self(.cinema, cinema ? "Exit Cinema Mode" : "Enter Cinema Mode", "film", shortcuts.label(.cinema)))
         }
         let progress = Dictionary(titles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -85,7 +83,8 @@ struct QuickAction: Identifiable {
         }
         if !player, let first = recent.first { actions.append(first) }
         actions += searches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }.prefix(5).map { Self(.suggestion($0), $0, "clock", detail: "Recent search") }
-        actions += ([LibrarySection.home] + LibrarySection.allCases).map { Self(.library($0), $0.rawValue, $0.icon) }
+        let sections = [LibrarySection.home, .search] + LibrarySection.allCases.filter { $0 != .search }
+        actions += sections.map { Self(.library($0), $0.rawValue, $0.icon, $0 == .search ? "⌘F" : "") }
         actions += personal.collections.map { Self(.library(.collection($0.id)), $0.name, "folder", detail: "Collection") }
         actions += Catalogue.allCases.enumerated().map { index, page in
             Self(.catalogue(page), page.name, page.symbol, "⌘\(index + 1)")
@@ -260,6 +259,7 @@ struct CommandPalette: View {
         if target == .languages { browser.presentAfterDismissal(.languages); return }
         browser.sheet = nil
         switch target {
+        case .library(.search): browser.showSearch()
         case .library(let section): browser.showLibrary(section)
         case .title(let id):
             let library = history.personal
@@ -269,11 +269,10 @@ struct CommandPalette: View {
             if let scene = history.bookmarks.first(where: { $0.id == id }) { browser.open(scene: scene) }
         case .catalogue(let page): browser.open(page)
         case .search(let url):
-            history.recordSearch(query)
-            browser.load(url)
+            if let term = Catalogue.query(in: url) { browser.submitSearch(term, history: history) }
         case .replay: session.startReplay(browser: browser, history: history)
         case .privateViewing: history.setPrivate(!history.privateViewing)
-        case .cinema:
+        case .cinema, .mini:
             // AppKit can't move a window to another Space while its sheet
             // is attached. Recheck the target after the dismissal animation.
             Task { @MainActor [weak browser, weak controls, document = browser.document,
@@ -285,14 +284,15 @@ struct CommandPalette: View {
                     do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                 }
                 guard controls.window === window, controls.cinemaMode == active, browser.document == document,
-                      browser.requestedPath == path, controls.canToggleCinema(in: browser) else { return }
-                controls.toggleCinema()
+                      browser.requestedPath == path, browser.sheet == nil, !browser.accessLocked else { return }
+                if target == .mini {
+                    if browser.canShowInfo { controls.toggleMiniPlayer() }
+                } else if controls.canToggleCinema(in: browser) { controls.toggleCinema() }
             }
         case .suggestion: break
         case .settings: openSettings()
         case .transport(let command): browser.transport(command)
         case .info: controls.showingInfo.toggle()
-        case .mini: controls.toggleMiniPlayer()
         case .languages: break
         case .subtitles: session.languages.toggleSubtitles(browser: browser, profileKey: history.profileKey, title: session.title)
         case .sheet: break
@@ -302,11 +302,16 @@ struct CommandPalette: View {
 
 // Handle navigation through the field editor so arrows work while typing,
 // without intercepting shortcuts in other windows or interrupting an IME.
-private struct PaletteField: NSViewRepresentable {
+struct PaletteField: NSViewRepresentable {
     @Binding var text: String
     let move: (Int) -> Void
     let submit: () -> Void
     let cancel: () -> Void
+    var placeholder = "Search titles, notes, collections and commands"
+    var fieldLabel = "Universal Search"
+    var fieldHelp = "Type to filter. Use the up and down arrows to select a result and Return to open it."
+    var horizontal: ((Int) -> Bool)?
+    var focusRevision = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -316,9 +321,9 @@ private struct PaletteField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.font = .systemFont(ofSize: 17)
-        field.placeholderString = "Search titles, notes, collections and commands"
-        field.setAccessibilityLabel("Universal Search")
-        field.setAccessibilityHelp("Type to filter. Use the up and down arrows to select a result and Return to open it.")
+        field.placeholderString = placeholder
+        field.setAccessibilityLabel(fieldLabel)
+        field.setAccessibilityHelp(fieldHelp)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
         DispatchQueue.main.async { [weak field] in
@@ -328,8 +333,15 @@ private struct PaletteField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        if context.coordinator.parent.focusRevision != focusRevision {
+            DispatchQueue.main.async { [weak field] in
+                if let field { field.window?.makeFirstResponder(field) }
+            }
+        }
         context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
+        if field.stringValue != text, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+            field.stringValue = text
+        }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -345,6 +357,8 @@ private struct PaletteField: NSViewRepresentable {
             switch command {
             case #selector(NSResponder.moveDown(_:)): parent.move(1)
             case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+            case #selector(NSResponder.moveLeft(_:)): return parent.horizontal?(-1) ?? false
+            case #selector(NSResponder.moveRight(_:)): return parent.horizontal?(1) ?? false
             case #selector(NSResponder.insertNewline(_:)): parent.submit()
             case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
             default: return false

@@ -1,0 +1,173 @@
+import CryptoKit
+import Foundation
+import WebKit
+
+/// Existing player services and @AppStorage controls share a single set of live
+/// keys. Swap just the viewer's preferences at a verified profile boundary.
+/// Leave layout, authentication, connectivity and device safety controls alone.
+struct ViewerPreferences {
+    private static let individual: Set<String> = [
+        "homeOrder", "homeHidden", "hideCompleted", "shelfSize", "stackShelves", "hideSpoilers",
+        "skipForward", "skipBackward", "replayInterval", "skipIntros", "skipRecaps", "advanceEpisodes",
+        "playQueue", "showFinishTime", "immersivePlayback", "immersiveDelay", "showPlaybackHUD",
+        "subtitlesWhenMuted", "customCaptionStyle", "captionSize", "captionColor", "captionBackdrop"
+    ]
+    private static let owner = "viewerSettings.active.v1"
+    private static let snapshot = "viewerSettings.saved.v1."
+    private static let common = snapshot + "base"
+    private static let duplicates = "viewerSettings.duplicates.v1"
+    private static let avatars = "viewerSettings.firstAvatars.v1"
+
+    let defaults: UserDefaults
+
+    private func contents() -> [String: Any] {
+        defaults.dictionaryRepresentation().filter { Self.individual.contains($0.key) || $0.key.hasPrefix("cinema") }
+    }
+
+    func activate(_ profile: String?) {
+        let previous = defaults.string(forKey: Self.owner)
+        guard previous != profile else { return }
+        let current = contents()
+        defaults.set(current, forKey: previous.map { Self.snapshot + $0 } ?? Self.common)
+        let baseline = defaults.dictionary(forKey: Self.common) ?? [:]
+        let next = profile.flatMap { defaults.dictionary(forKey: Self.snapshot + $0) } ?? baseline
+        for key in current.keys where next[key] == nil { defaults.removeObject(forKey: key) }
+        for (key, value) in next where Self.individual.contains(key) || key.hasPrefix("cinema") {
+            if let old = current[key] as? NSObject, old.isEqual(value) { continue }
+            defaults.set(value, forKey: key)
+        }
+        defaults.set(profile, forKey: Self.owner)
+    }
+
+    func erase() {
+        activate(nil)
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.snapshot) {
+            defaults.removeObject(forKey: key)
+        }
+        defaults.removeObject(forKey: Self.duplicates)
+        defaults.removeObject(forKey: Self.avatars)
+    }
+
+    static func digest(_ name: String) -> String {
+        Data(SHA256.hash(data: Data(name.utf8))).base64EncodedString()
+    }
+
+    // Only split an existing display name when Netflix has actually shown
+    // two profiles by that name. An ambiguous avatar never selects a library.
+    func observePicker(_ choices: [[String: String]]) {
+        guard !choices.isEmpty else { return }
+        let groups = Dictionary(grouping: choices, by: { $0["name"] ?? "" })
+        var known = defaults.dictionary(forKey: Self.duplicates) as? [String: [String]] ?? [:]
+        for (name, profiles) in groups where !name.isEmpty && profiles.count > 1 {
+            let avatars = profiles.compactMap { Self.avatarKey($0["avatar"]) }
+            known[Self.digest(name)] = avatars.count == profiles.count && Set(avatars).count == profiles.count ? avatars : []
+        }
+        defaults.set(known, forKey: Self.duplicates)
+    }
+
+    private static func avatarKey(_ value: String?) -> String? {
+        guard let url = RecentTitle.imageURL(value) else { return nil }
+        return digest(url.path)
+    }
+
+    func identity(_ name: String, avatar: String?) -> String? {
+        let user = Self.digest(name)
+        var first = defaults.dictionary(forKey: Self.avatars) as? [String: String] ?? [:]
+        let current = Self.avatarKey(avatar)
+        if let options = defaults.dictionary(forKey: Self.duplicates)?[user] as? [String] {
+            guard let current, options.contains(current) else { return nil }
+            return first[user] == current ? name : name + "\u{0}" + current
+        }
+        // A switch can complete before the next menu observation. Never hand
+        // a known profile's data to a second avatar with the same label.
+        if let current {
+            if let original = first[user], original != current {
+                observePickerKeys([original, current], for: user)
+                return name + "\u{0}" + current
+            }
+            if first[user] == nil {
+                first[user] = current
+                defaults.set(first, forKey: Self.avatars)
+            }
+        }
+        return name
+    }
+
+    private func observePickerKeys(_ keys: [String], for user: String) {
+        var known = defaults.dictionary(forKey: Self.duplicates) as? [String: [String]] ?? [:]
+        known[user] = keys
+        defaults.set(known, forKey: Self.duplicates)
+    }
+}
+
+extension WatchHistory {
+    static let profileEvidence = #"""
+        return (() => {
+            if (location.origin !== 'https://www.netflix.com') return {};
+            const shown = el => el && el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+            const image = el => {
+                if (!el) return '';
+                const icon = el.querySelector('img,.profile-icon');
+                if (!icon) return '';
+                const source = icon.currentSrc || icon.src || getComputedStyle(icon).backgroundImage.match(/^url\(["']?(https:[^"')]+)/)?.[1];
+                if (!source) return '';
+                try {
+                    const url = new URL(source, location.href);
+                    return url.origin + url.pathname;
+                } catch { return ''; }
+            };
+            const gate = [...document.querySelectorAll('.profiles-gate-container,[data-uia="profiles-gate"],[data-uia="profile-gate-container"]')].find(shown);
+            if (gate) {
+                const choices = [...gate.querySelectorAll('.profile-name,[data-uia="profile-name"]')].filter(shown)
+                    .slice(0,12).map(node => ({name: node.textContent.trim().slice(0,100), avatar: image(node.closest('li,.profile,a'))}));
+                return {choices};
+            }
+            const nav = document.querySelector('nav[data-uia="navigation"], header, .pinning-header');
+            const primary = \#(profileScript);
+            const active = primary || ((() => { \#(matchesProfile) })() ? name : '');
+            if (!nav || !active) return {};
+            const trigger = [...nav.querySelectorAll('button[aria-haspopup],[role=button][aria-haspopup],.account-dropdown-button')]
+                .filter(el => shown(el) && !el.closest('[role=menuitem],[role=menu],[data-uia*="switch"]') && el.querySelector('img'));
+            const others = [...document.querySelectorAll('[role=menuitem],[data-uia*="profile-switch"],.sub-menu-item.profile')]
+                .filter(el => shown(el) && el.querySelector('img') && !el.parentElement.closest('[role=menuitem],[data-uia*="profile-switch"],.sub-menu-item.profile'))
+                .slice(0,12).map(node => ({name: (node.innerText || node.querySelector('img').alt || '').trim().slice(0,100), avatar: image(node)}));
+            return {active, others, avatar: trigger.length === 1 ? image(trigger[0]) : ''};
+        })()
+        """#
+}
+
+extension Browser {
+    /// Reveal Netflix's own picker. Never select a profile or fill in a PIN.
+    func showProfiles() {
+        guard !accessLocked, sheet == nil, fullscreenState == .notInFullscreen else { return }
+        closeLibrary()
+        if isPlayer || url?.path.hasPrefix("/browse") != true { open(.home) }
+        Task { [weak self] in
+            for _ in 0..<32 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, !self.accessLocked, self.library == nil, self.sheet == nil else { return }
+                if self.loading || self.isPlayer { continue }
+                guard self.url?.path.hasPrefix("/browse") == true else { return }
+                let opened = try? await self.webView.callAsyncJavaScript(#"""
+                    if (location.origin !== 'https://www.netflix.com' || !location.pathname.startsWith('/browse')) return false;
+                    const shown = el => el && el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+                    if ([...document.querySelectorAll('.profiles-gate-container,[data-uia="profiles-gate"]')].some(shown)) return true;
+                    const nav = document.querySelector('nav[data-uia="navigation"],header,.pinning-header');
+                    if (!shown(nav)) return false;
+                    const buttons = [...nav.querySelectorAll('button[aria-haspopup],[role=button][aria-haspopup],.account-dropdown-button')]
+                        .filter(b => shown(b) && b.querySelector('img') && !b.closest('[role=menu],[role=menuitem],a[href]'));
+                    if (buttons.length !== 1) return false;
+                    const button = buttons[0];
+                    button.focus();
+                    if (button.getAttribute('aria-expanded') !== 'true') {
+                        button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                        if (button.getAttribute('aria-expanded') !== 'true') button.click();
+                    }
+                    return true;
+                    """#, arguments: [:], in: nil, contentWorld: .defaultClient) as? Bool
+                if opened == true { return }
+            }
+            if self?.accessLocked == false { self?.showNotice("Choose a profile from Netflix’s account menu.") }
+        }
+    }
+}

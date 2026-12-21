@@ -41,7 +41,7 @@ struct EpisodeSelection {
 extension Browser {
     func openEpisode(_ item: SavedTitle, history: WatchHistory) {
         guard item.valid, item.episode != nil, let profile = history.profileKey else { return }
-        closeLibrary()
+        if isPlayer && url?.path == item.path { closeLibrary() }
         episodeSelection = nil
         cancelPendingSeek()
         let reuse = url?.path == item.path && canShowInfo && !loading

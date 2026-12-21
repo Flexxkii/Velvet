@@ -29,7 +29,8 @@ struct CommandPaletteTests {
                                        player: true, recognized: false, mini: false, fullScreen: true)
         let bookmark = try #require(rows.first { $0.id == .sheet(.bookmark) })
         #expect(!bookmark.enabled && !bookmark.detail.isEmpty)
-        #expect(!rows.contains { $0.id == .mini })
+        #expect(rows.contains { $0.id == .mini })
+        #expect(rows.contains { $0.id == .cinema })
         #expect(QuickAction.selection(in: rows, current: nil)?.id == .transport(.toggle))
         #expect(QuickAction.selection(in: rows, current: .sheet(.episodes), step: 1)?.id == .languages)
         #expect(QuickAction.selection(in: rows, current: nil, step: -1)?.id == rows.last?.id)
@@ -51,6 +52,6 @@ struct CommandPaletteTests {
         #expect(normal.first { $0.id == .mini }?.shortcut == "⇧⌘M")
         let cinema = actions(cinema: true)
         #expect(cinema.first { $0.id == .cinema }?.name == "Exit Cinema Mode")
-        #expect(!cinema.contains { $0.id == .mini })
+        #expect(cinema.contains { $0.id == .mini })
     }
 }

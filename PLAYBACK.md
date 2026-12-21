@@ -1,5 +1,72 @@
 # Netflix playback test
 
+## iNetflix 1.0.0
+
+Tested on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with the built-in Liquid Retina XDR display. The episode was [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). Netflix supplied the protected stream in the original WKWebView with WebKit’s default session and user agent. These measurements describe the incoming video. They do not measure display brightness, physical 4K pixels or HDR tone mapping.
+
+### Packaged release
+
+**iNetflix 1.0.0 (build 10) received 3840 × 2160 Dolby Vision in the standard window, embedded Home player, floating Mini Player and Cinema Mode.** Netflix reported Playing at 23.976 fps with `dvhe.05.01` and HDR support at every checkpoint below. The signed app was identical to the app extracted from the ZIP and the one mounted from the DMG. The catalogue and episode loaded without a manual retry on this run.
+
+| Mode | Position (s) | Stream | Video (kbps) | Frames | Dropped | Corrupted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard, 2360 × 1480 | 732.448 | 1920 × 1080 | 860 | 241 | 0 | 0 |
+| Embedded player on Home | 740.472 | 3840 × 2160 | 1,645 | 426 | 0 | 0 |
+| Restored player | 741.473 | 3840 × 2160 | 1,645 | 472 | 0 | 0 |
+| Embedded after extended playback | 1052.600 | 3840 × 2160 | 17,680 | 7,910 | 0 | 0 |
+| Collapsed on Home | 1061.704 | 3840 × 2160 | 17,680 | 8,120 | 0 | 0 |
+| Restored player | 1067.719 | 3840 × 2160 | 17,680 | 8,292 | 0 | 0 |
+| Mini Player, 1024 × 576 | 1069.725 | 3840 × 2160 | 17,680 | 8,337 | 0 | 0 |
+| Cinema Mode, 3024 × 1898 | 1074.736 | 3840 × 2160 | 17,680 | 8,449 | 2 | 0 |
+| Mini Player, 1024 × 576 | 1078.747 | 3840 × 2160 | 17,680 | 8,523 | 3 | 0 |
+| Restored window, 2360 × 1480 | 1083.764 | 3840 × 2160 | 17,680 | 8,601 | 3 | 0 |
+
+Playback Information recorded **2.1 seconds to first playback, 17.1 seconds to 4K and zero rebuffers**. The resolution was 4K for 342.1 of 358 measured seconds (95.6%). Another 1.2 seconds lacked resolution evidence. The codec indicated Dolby Vision for 350.9 of 350.9 measured seconds. Another 8.3 seconds lacked codec evidence. The average measured video bitrate was 16.565 Mbps. The native cumulative counter agreed with Netflix on all three dropped frames. The comparable playback intervals accounted for 3 of 8,506 frames.
+
+The computer control session restarted during the Home test. Playback continued in the same window. After reconnecting I verified the player state and completed the window transitions. I restored the original position at 724.113 seconds and confirmed Paused and volume at 100%. The final deliberate seek increased the Netflix drop count to 185 of 8,897, with zero corrupted frames. I closed diagnostics, left the player and returned to Home. The original episode showed 39 minutes remaining.
+
+Home’s accessibility scroll value was 0.78975 before and after switching to Search and back. During active playback it was 0.63059 before and after leaving Home for the player and returning. Customize Home showed the three sizes, grid option, visibility controls and defaults. About displayed version 1.0.0 (10).
+
+### Earlier release candidate
+
+The signed release candidate started the episode from native Home using the existing Netflix sign-in. Playback Information measured **2.0 seconds to first playback and 16.7 seconds from playback to 4K**. Once Netflix reached 3840 × 2160 it stayed there across Home, both embedded sizes, the regular window, floating Mini Player, Cinema Mode and the direct transition back to Mini Player. There was no manual retry during this episode. The readings below came from Netflix’s visible diagnostics. The codec was `dvhe.05.01`, HDR support was true, and the frame rate was 23.976 fps at each checkpoint. Window sizes are screenshot pixels.
+
+| View | Position (s) | Stream | Video (kbps) | Frames | Dropped | Corrupted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard window | 730.849 | 1920 × 1080 | 860 | 229 | 0 | 0 |
+| Embedded player on Home | 742.779 | 3840 × 2160 | 1,645 | 508 | 0 | 0 |
+| Collapsed on Home | 745.727 | 3840 × 2160 | 3,205 | 553 | 0 | 0 |
+| Expanded on Home | 746.827 | 3840 × 2160 | 3,205 | 601 | 0 | 0 |
+| Standard window | 751.744 | 3840 × 2160 | 7,460 | 696 | 0 | 0 |
+| Mini Player, 1024 × 576 | 756.758 | 3840 × 2160 | 11,388 | 832 | 0 | 0 |
+| Cinema Mode, 3024 × 1898 | 759.772 | 3840 × 2160 | 11,388 | 915 | 1 | 0 |
+| Mini Player, 1024 × 576 | 765.790 | 3840 × 2160 | 17,680 | 1,011 | 3 | 0 |
+| Standard window, 2360 × 1480 | 772.955 | 3840 × 2160 | 17,680 | 1,196 | 3 | 0 |
+
+At the Session check, 31.5 of 47.1 seconds with measured resolution were in 4K. Netflix reported Dolby Vision throughout the 40.9 seconds with codec evidence. Another 7.3 seconds lacked codec evidence. The monitor recorded no rebuffers. I paused and restored the original position at 724.113 of 3051.715 seconds. Volume remained at 100%. The cumulative Netflix drop count grew to 95 of 1,516 frames during the deliberate restoration seeks, with zero corrupted frames.
+
+The candidate’s session panel reported zero drops over its comparable intervals although Netflix reported three cumulative drops. In a live transition the dropped counter advanced before the frame total. The release keeps the frame baseline while the total is unchanged during continuous playback, shows the source’s cumulative counter alongside comparable intervals and identifies embedded playback in transition events. A regression test reproduces the out-of-order frame counters.
+
+### Interface and recovery checks
+
+- The first development launch stalled while loading the catalogue. The recovery notice appeared. Quitting and reopening worked without clearing the WebKit session. The underlying cause is unknown. A macOS prompt or stalled catalogue may still need manual attention.
+- The welcome panel appeared once. Settings search for “Cinema” selected Interface and exposed display selection, fade, exit and secondary-screen controls. Switch Profile opened Netflix’s account menu. I left the selected profile unchanged.
+- The first search attempt failed to recognize the active viewer on Netflix’s search page. After correcting recognition, typing “Our Planet” showed one local match while the web view remained at Browse. Explicit submission produced 49 combined results. The native detail sheet showed two seasons and four episodes in the selected season. Closing it restored all 49 results, with a genre filter. I removed the temporary local search. Netflix may retain submitted searches.
+- Back restored Home with the correct 39 minutes remaining. Cached details offered Favourite and Up Next without navigating away. The candidate only partly restored scrolling after a sidebar transition, so the release checks the position again after layout and respects intervening user scrolling.
+
+### Verification scope and build
+
+The release test run passed **242 tests across 34 suites**. The build targets macOS 14 and links the macOS 27.3 SDK with Apple Swift 6.4.4. The property lists, strict code signatures, DMG integrity, Applications link, ZIP integrity and recursive comparisons against the built app all passed. This local build is ad hoc signed. No Developer ID Application identity was available for distribution signing and notarization.
+
+| File | SHA-256 |
+| --- | --- |
+| iNetflix-1.0.0.dmg | `7d24e223e5dabf8d1275ce03b95a9729ab00952968b6bd55ba8c3414301db57e` |
+| iNetflix-1.0.0.zip | `21b0fb87d2374b0482573e8bf2799569f70a55821461e91eff349568b27ebab9` |
+
+Live tests used the internal display on macOS 27.3. External monitor selection and dimming, physical media keys, hardware authentication, other profiles, end-of-episode autoplay, repeat replay, forced sleep and network outages, a full VoiceOver session, Reduce Motion and increased contrast were not exercised on the live account. No separate CPU or memory benchmark was run. Catalogue cards, metadata and controls depend on Netflix’s visible page. The session cache is bounded and scoped to the viewer. Submitting a new Netflix search or loading a different catalogue during playback navigates the single player away from the video.
+
+Codex implemented Home, embedded playback, profile settings, the native shell, icon and packaging, integrated the work and ran live playback tests. The languages06 worker contributed native search, mini09 contributed Cinema Mode and window transitions, and review07 contributed playback recovery, Smart Replay and Smart Up Next. The review09 worker independently reviewed the changes. Follow-up fixes covered profile identification, clearing cached data, library navigation during episode selection, screen transitions, App Lock and access to the last row behind the embedded video.
+
 ## iNetflix 0.9.0
 
 **The packaged app received 3840 × 2160 Dolby Vision in a standard window, immersive playback, Mini Player and Cinema Mode.** One manual Retry was needed before the player started. Once it started, the same stream continued through the window changes. These measurements describe the incoming Netflix stream on this Mac. They do not measure display brightness or HDR tone mapping.

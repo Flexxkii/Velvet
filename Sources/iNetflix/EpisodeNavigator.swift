@@ -182,13 +182,14 @@ struct EpisodeNavigator: View {
         return item.valid ? item : nil
     }
 
+    @AppStorage("hideSpoilers") private var hideSpoilers = false
     private func row(_ episode: EpisodeReadout.Episode) -> some View {
         HStack(spacing: 12) {
             Text(episode.number).monospacedDigit().foregroundStyle(.secondary)
                 .frame(minWidth: 24, alignment: .trailing)
             VStack(alignment: .leading, spacing: 4) {
                 Text(episode.title).font(.headline)
-                if !episode.summary.isEmpty {
+                if !hideSpoilers && !episode.summary.isEmpty {
                     Text(episode.summary).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
