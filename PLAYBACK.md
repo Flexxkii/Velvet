@@ -1,5 +1,30 @@
 # Netflix playback test
 
+## iNetflix 0.4.0
+
+**Verified 3840 × 2160 Dolby Vision in the main window and Mini Player** on 21 December 2026 on an Apple M5 Pro Mac running macOS 27.3 with its built-in Liquid Retina XDR display. The signed-in WebKit session played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). Netflix reported the following measurements on the playing bitrate line while rendering was active.
+
+| Window state | Position (s) | Stream dimensions | Video (kbps) | Codec | Frames | Dropped |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| First integration build, after retry | 393.706 | 1920 × 1080 | 860 | dvhe.05.01 | 91 | 0 |
+| Same stream after entering Mini Player | 404.719 | 1920 × 1080 | 860 | dvhe.05.01 | 320 | 0 |
+| Mini Player with the information panel | 417.759 | 3840 × 2160 | 1,645 | dvhe.05.01 | 638 | 0 |
+| Final build, main window after reload | 436.371 | 1920 × 1080 | 860 | dvhe.05.01 | 93 | 0 |
+| Final build, Mini Player with ⌘I | 455.291 | 3840 × 2160 | 1,645 | dvhe.05.01 | 560 | 0 |
+| Final build, main window in immersive mode | 459.254 | 3840 × 2160 | 3,205 | dvhe.05.01 | 654 | 0 |
+| Final build, Mini Player with ⌘I | 468.282 | 3840 × 2160 | 7,460 | dvhe.05.01 | 839 | 0 |
+| Final build, main window before ⌘M | 471.291 | 3840 × 2160 | 11,388 | dvhe.05.01 | 931 | 0 |
+
+**Recovery.** The first startup stayed paused with no regular transport controls. The app offered Retry, which reloaded the title in the 512 × 320 point Mini Player. That load remained on a spinner. A second Retry in the main window started playback. No automatic reload occurred. The window title updated to “Our Planet · E1 · Chapter 1: World on the Move”.
+
+**Controls.** The toolbar and Playback menu switched between 1180 × 740 and 512 × 320 points. Native Play and Pause worked. After minimizing through the Window menu and restoring the player, Netflix reported Paused at 435.107 seconds. The native panel matched Netflix at 23.976 fps with HDR support enabled and reported mp4a.40.5 stereo audio at 128 kbps. These measurements establish the stream format. Physical HDR brightness and tone mapping were not measured.
+
+**Final build.** During an initial launch without normal Netflix controls, playback paused on leaving Mini Player. After one reload, the episode started normally. Two round trips with ⇧⌘M kept the same stream playing and preserved Netflix’s mute setting. At 468.282 seconds the native panel matched Netflix at 7.46 Mbps, with 45 recent samples. Netflix reported zero dropped or corrupted frames through frame 931. Pressing ⌘M paused the title at 472.005 seconds and restoring the window left it paused. I restored audio and the 2.5-second immersive delay, closed diagnostics and returned to Home with the sidebar visible.
+
+**Automated checks.** All 47 release tests passed. These include startup and playback stalls, user pauses, title and audio extraction, play commands scoped to the current video, stale command rejection, elapsed time updates, quality history, sanitized copy text, Mini Player shortcut handling, and independent window and sidebar restoration. The Now Playing adapter was tested with a substitute output. Physical media keys and Control Center routing were not verified live. The local signature verified with a macOS 14 minimum and SDK 27.3. Live testing used macOS 27.3 only.
+
+Codex implemented the window and player integration and ran the live checks. The recovery, media and playback agents contributed the stall detector, Now Playing adapter and quality panel with focused tests. Independent review identified blocking dialogs, unready video, sidebar persistence and minimize timing as edge cases.
+
 ## iNetflix 0.3.0
 
 **Verified 3840 × 2160 Dolby Vision in immersive playback** on 21 December 2026 on the Apple M5 Pro Mac running macOS 27.3 with its built-in Liquid Retina XDR display. The signed-in WebKit session played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) with the default user agent. Each sample below uses Netflix’s playing bitrate during active playback.

@@ -12,15 +12,17 @@ final class ImmersivePlayback: ObservableObject {
     private var lastActivity = ContinuousClock.now
     private var transparentTitlebar = false
     private var hiddenButtons: [NSWindow.ButtonType] = []
-    private let idleInterval: Duration
+    private var titleVisibility = NSWindow.TitleVisibility.visible
+    private var idleInterval: Duration
 
     init(idleInterval: Duration = .seconds(2.5)) {
         self.idleInterval = idleInterval
     }
 
-    func setActive(_ active: Bool, window: NSWindow?) {
+    func setActive(_ active: Bool, window: NSWindow?, seconds: Double? = nil) {
         stop()
         guard active, let window else { return }
+        if let seconds { idleInterval = .seconds(min(10, max(1, seconds))) }
         self.window = window
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown]) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
@@ -61,6 +63,8 @@ final class ImmersivePlayback: ObservableObject {
 
     private func hide() {
         guard let window else { return }
+        titleVisibility = window.titleVisibility
+        window.titleVisibility = .hidden
         transparentTitlebar = window.titlebarAppearsTransparent
         window.titlebarAppearsTransparent = true
         hiddenButtons = [.closeButton, .miniaturizeButton, .zoomButton]
@@ -72,6 +76,7 @@ final class ImmersivePlayback: ObservableObject {
     private func restore() {
         guard hidden else { return }
         hidden = false
+        window?.titleVisibility = titleVisibility
         window?.titlebarAppearsTransparent = transparentTitlebar
         // AppKit can replace the buttons when the toolbar changes.
         for type in hiddenButtons { window?.standardWindowButton(type)?.isHidden = false }
