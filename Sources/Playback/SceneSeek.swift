@@ -54,6 +54,16 @@ extension PlayerReadout {
             if (timeline?.closest('[aria-disabled="true"],[inert],[disabled]')) return false;
             if (timeline && !preferBuffer) {
                 const rect = timeline.getBoundingClientRect();
+                // In Mini Player a short rewind can land on the scrubber thumb.
+                // Step back through Netflix's controls, then refine inside the
+                // newly buffered data. Leave long jumps and playing video alone.
+                const rewind = video.currentTime - seconds;
+                if (typeof scrub !== 'undefined' && scrub && video.paused &&
+                    rewind >= 1 && rewind <= 30 && rewind * rect.width / video.duration < 6) {
+                    \#(stepSeek)
+                    const reached = await stepSeek(seconds, () => !listener.signal.aborted && video.paused);
+                    return listener.signal.aborted ? 'interrupted' : reached;
+                }
                 const fraction = seconds / video.duration;
                 const x = rect.left + rect.width * (getComputedStyle(timeline).direction === 'rtl' ? 1 - fraction : fraction);
                 const y = rect.top + rect.height / 2;

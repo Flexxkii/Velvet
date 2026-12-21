@@ -173,6 +173,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         var attempts = 0
         let id = UUID()
         var sent = false
+        var inFlight = false
         var attemptedBuffer = false
         var label = "Bookmark"
     }
@@ -256,7 +257,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         guard !accessLocked else { return }
         // Stop an outgoing autoplay preview before releasing the catalogue's
         // media suspension. Otherwise it can start again during the handoff.
-        if NetflixURL.isPlayer(destination), Catalogue(url: url) != nil {
+        if library != nil, NetflixURL.isPlayer(destination), Catalogue(url: url) != nil {
             webView.pauseAllMediaPlayback(completionHandler: nil)
         }
         prepareNavigation(to: destination)
@@ -425,6 +426,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             pendingScene = nil
             return false
         }
+        // A stepped rewind can span several samples while Netflix fetches data.
+        // Do not count those ticks as retries or supersede our own command.
+        if scene.inFlight { return true }
         guard sample.playingVideo || sample.state == "Paused",
               let position = sample.position, let duration = sample.duration else { return true }
         // Allow for playback advancing after dispatch, but don't swallow a
@@ -444,11 +448,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         let useBuffer = scene.attempts >= 3
         if !scene.sent || (useBuffer && !scene.attemptedBuffer) {
             pendingScene?.sent = true
+            pendingScene?.inFlight = true
             pendingScene?.attemptedBuffer = useBuffer
             webView.callAsyncJavaScript(PlayerReadout.sceneSeek, arguments: [
-                "seconds": point.position, "length": point.duration, "expectedPath": point.path, "fallback": useBuffer
+                "seconds": point.position, "length": point.duration, "expectedPath": point.path,
+                "fallback": useBuffer, "scrub": scene.label == "Seek"
             ], in: nil, in: .defaultClient) { [weak self, document] result in
                 guard let self, document == self.document, self.pendingScene?.id == scene.id else { return }
+                self.pendingScene?.inFlight = false
                 if case .success(let value) = result {
                     if value as? Bool == true { return }
                     if value as? String == "interrupted" {
