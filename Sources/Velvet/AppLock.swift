@@ -12,7 +12,15 @@ struct ProfilePrivacy: Codable, Equatable {
 @MainActor
 final class AppLock: ObservableObject {
     static let key = "requireAuthentication"
+    private static let idleKey = "lockMinutes"
+    static let delays = [1, 5, 15, 30, 60]
+    private static let appDomain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
     @Published private(set) var enabled: Bool
+    @Published var idleMinutes: Int {
+        didSet { defaults.set(idleMinutes, forKey: Self.idleKey) }
+    }
+    var managed: Bool { defaults.objectIsForced(forKey: Self.key) }
+    var idleManaged: Bool { defaults.objectIsForced(forKey: Self.idleKey) }
     @Published private(set) var checking = false
     @Published private(set) var failed = false
     private let defaults: UserDefaults
@@ -20,14 +28,24 @@ final class AppLock: ObservableObject {
     private var generation = 0
     private var lastInput = ContinuousClock.now
 
-    init(defaults: UserDefaults = .standard, authenticate: @escaping @MainActor (String) async -> Bool = { reason in
+    // Honor managed policy and saved settings, ignoring temporary launch preferences.
+    static func isRequired(defaults: UserDefaults = .standard, domain: String = appDomain) -> Bool {
+        if defaults.objectIsForced(forKey: key) { return defaults.bool(forKey: key) }
+        return defaults.persistentDomain(forName: domain)?[key] as? Bool ?? false
+    }
+
+    init(defaults: UserDefaults = .standard, domain: String = AppLock.appDomain,
+         authenticate: @escaping @MainActor (String) async -> Bool = { reason in
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return false }
         return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
     }) {
         self.defaults = defaults
         self.authenticate = authenticate
-        enabled = defaults.bool(forKey: Self.key)
+        enabled = Self.isRequired(defaults: defaults, domain: domain)
+        let minutes = defaults.objectIsForced(forKey: Self.idleKey) ? defaults.integer(forKey: Self.idleKey)
+            : defaults.persistentDomain(forName: domain)?[Self.idleKey] as? Int ?? 15
+        idleMinutes = minutes == 0 || Self.delays.contains(minutes) ? minutes : 15
     }
 
     private func verify(_ reason: String) async -> Bool {
@@ -44,7 +62,7 @@ final class AppLock: ObservableObject {
     }
 
     func setEnabled(_ value: Bool) async {
-        guard enabled != value, await verify(value ? "Enable Velvet App Lock" : "Turn off Velvet App Lock") else { return }
+        guard !managed, enabled != value, await verify(value ? "Enable Velvet App Lock" : "Turn off Velvet App Lock") else { return }
         defaults.set(value, forKey: Self.key)
         enabled = value
     }
@@ -73,12 +91,12 @@ final class AppLock: ObservableObject {
     }
 
     static func due(minutes: Int, elapsed: Duration, playing: Bool) -> Bool {
-        !playing && [1, 5, 15, 30, 60].contains(minutes) && elapsed >= .seconds(minutes * 60)
+        !playing && delays.contains(minutes) && elapsed >= .seconds(minutes * 60)
     }
 
     /// Count input in this app only. A movie playing uninterrupted is active use.
     func observeIdle(session: PlaybackSession, browser: Browser, lock: () -> Void) async {
-        let minutes = defaults.object(forKey: "lockMinutes") as? Int ?? 15
+        let minutes = idleMinutes
         guard enabled, minutes > 0 else { return }
         lastInput = .now
         let events: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
@@ -135,18 +153,17 @@ struct LockScreen: View {
 struct PrivacySettings: View {
     @ObservedObject var lock: AppLock
     @ObservedObject var history: WatchHistory
-    @AppStorage("lockMinutes") private var minutes = 15
 
     var body: some View {
         Section {
             Toggle("Require authentication to open Velvet", isOn: Binding(get: { lock.enabled }, set: { value in
                 Task { await lock.setEnabled(value) }
-            })).disabled(lock.checking)
+            })).disabled(lock.checking || lock.managed)
             if lock.enabled {
-                Picker("Lock after inactivity", selection: $minutes) {
+                Picker("Lock after inactivity", selection: $lock.idleMinutes) {
                     Text("Never").tag(0)
-                    ForEach([1, 5, 15, 30, 60], id: \.self) { Text($0 == 1 ? "1 minute" : "\($0) minutes").tag($0) }
-                }
+                    ForEach(AppLock.delays, id: \.self) { Text($0 == 1 ? "1 minute" : "\($0) minutes").tag($0) }
+                }.disabled(lock.idleManaged)
             }
             if lock.failed { Text("Authentication didn’t finish. Your setting is unchanged.").foregroundStyle(.secondary) }
         } header: { Text("App Lock") } footer: {

@@ -107,6 +107,7 @@ struct LibraryDataControls: View {
             Button("Erase All Local Viewer Data…", role: .destructive) { confirmClear = true }
                 .confirmationDialog("Clear viewer data for all profiles on this Mac?", isPresented: $confirmClear) {
                     Button("Erase Viewer Data", role: .destructive) {
+                        guard !browser.accessLocked else { return }
                         browser.resetBrowsing()
                         history.eraseViewerData(whileWatching: browser.requestedPath)
                     }
@@ -125,15 +126,17 @@ struct LibraryDataControls: View {
     }
 
     private func perform(_ success: String, work: () throws -> Void) {
+        guard !browser.accessLocked else { return }
         do { try work(); message = success } catch { message = error.localizedDescription }
     }
 
     private func choose(export: Bool) {
-        guard let key = history.profileKey else { return }
+        guard !browser.accessLocked, let key = history.profileKey else { return }
         let panel: NSSavePanel = export ? NSSavePanel() : NSOpenPanel()
         panel.allowedContentTypes = [.json]
         if export { panel.nameFieldStringValue = "Velvet Library.json" }
-        guard panel.runModal() == .OK, let url = panel.url, history.profileKey == key else { return }
+        // The app can lock while the system file panel is open.
+        guard panel.runModal() == .OK, !browser.accessLocked, history.profileKey == key, let url = panel.url else { return }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         if export {

@@ -74,7 +74,7 @@ struct TitleDetails: View {
         let favourite = history.personal.favourites.contains { $0.id == item.id }
         let queued = history.personal.queue.contains { $0.id == item.id }
         return ZStack(alignment: .bottomLeading) {
-            TitleArt(url: image)
+            TitleArt(url: image, maxPixelSize: 1320)
             LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 10) {
                 Text(item.name).font(.system(size: 30, weight: .bold)).lineLimit(2).accessibilityAddTraits(.isHeader)
