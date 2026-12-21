@@ -205,6 +205,12 @@ struct NavigationCommands: Commands {
     private var canPresent: Bool { available && !controls.miniPlayer }
     private var playerReady: Bool { available && browser.canShowInfo && !browser.loading }
 
+    private func revealCatalogueWindow() {
+        guard browser.fullscreenCatalogue != nil, let window = controls.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
     var body: some Commands {
         SidebarCommands()
         CommandGroup(after: .newItem) {
@@ -227,7 +233,12 @@ struct NavigationCommands: Commands {
 
     private var goCommands: some View {
         Group {
-            Button("Home") { browser.showLibrary(.home) }.keyboardShortcut("0").disabled(!canPresent)
+            if browser.fullscreenCatalogue != nil {
+                Button("Browse Netflix", action: revealCatalogueWindow)
+                    .keyboardShortcut("0").disabled(browser.sheet != nil)
+            } else {
+                Button("Home") { browser.showLibrary(.home) }.keyboardShortcut("0").disabled(!canPresent)
+            }
             Button("Universal Search…") { browser.sheet = .palette }
                 .keyboardShortcut("k").disabled(!canPresent)
             ForEach(LibrarySection.allCases, id: \.self) { section in
@@ -236,16 +247,22 @@ struct NavigationCommands: Commands {
             collectionCommands
             Divider()
             Button("Back", action: browser.back).keyboardShortcut("[")
-                .disabled(!browser.canGoBack && !browser.hasReturnSection && browser.library == nil)
+                .disabled(!available || (!browser.canGoBack && !browser.hasReturnSection && browser.library == nil))
             Button("Forward", action: browser.forward).keyboardShortcut("]")
-                .disabled(!browser.canGoForward || browser.library != nil)
-            Button("Reload", action: browser.reload).keyboardShortcut("r")
+                .disabled(!available || !browser.canGoForward || browser.library != nil)
+            Button("Reload", action: browser.reload).keyboardShortcut("r").disabled(!available)
             Divider()
             Button("Search…", action: browser.showSearch).keyboardShortcut("f").disabled(!canPresent)
             Button("Switch Profile…", action: browser.showProfiles).disabled(!canPresent)
             ForEach(Array(Catalogue.allCases.enumerated()), id: \.element) { index, item in
-                Button(item.name) { browser.open(item) }
+                Button(item.name) {
+                    if let catalogue = browser.fullscreenCatalogue {
+                        revealCatalogueWindow()
+                        catalogue.open(item)
+                    } else if available { browser.open(item) }
+                }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
+                    .disabled(!available && (browser.fullscreenCatalogue == nil || browser.sheet != nil))
             }
         }
     }
@@ -294,10 +311,13 @@ struct NavigationCommands: Commands {
             }
             SleepTimerMenu(timer: timer)
             Divider()
-            Group {
-                Button("Episodes…") { browser.sheet = .episodes }.keyboardShortcut("e")
-                Button("Add Bookmark…") { browser.sheet = .bookmark }.keyboardShortcut("b")
-            }.disabled(!playerReady || controls.miniPlayer)
+            Button("Episodes…") {
+                revealCatalogueWindow()
+                browser.sheet = .episodes
+            }.keyboardShortcut("e")
+                .disabled(!browser.canShowEpisodes || browser.sheet != nil || controls.miniPlayer)
+            Button("Add Bookmark…") { browser.sheet = .bookmark }.keyboardShortcut("b")
+                .disabled(!playerReady || controls.miniPlayer)
             Group {
                 Button("Audio & Subtitles") {
                     if controls.miniPlayer {
@@ -341,6 +361,7 @@ struct NavigationCommands: Commands {
                 .disabled(controls.miniPlayer)
             Divider()
             Button("Play Test Episode – Our Planet II") { browser.startPlayback(at: Browser.episode) }
+                .disabled(!available)
         }
     }
 }
