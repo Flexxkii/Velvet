@@ -23,11 +23,13 @@ Open [Package.swift](Package.swift) in Xcode 27. The package uses Swift tools 6.
 Run these commands from the repository root.
 
 ```sh
-swift test -c release
+swift test -c release --no-parallel
 ./build.sh
 ```
 
-The [Playback tests](Tests/PlaybackTests) and [app tests](Tests/VelvetTests) run without a Netflix account. For changes to a page reader, use a small synthetic example and include a case where Netflix omits or changes the expected control. Keep real account data and page dumps out of fixtures.
+The [Playback tests](Tests/PlaybackTests) and [app tests](Tests/VelvetTests) run without a Netflix account. Use `--no-parallel` as CI does so that AppKit and WebKit tests with short deadlines don’t compete for the main thread.
+
+For changes to a page reader, use a small synthetic example and include a case where Netflix omits or changes the expected control. Keep real account data and page dumps out of fixtures.
 
 For interface changes, open `build/Velvet.app` and check the affected view. For playback changes, describe the modes you tried and which parts you could verify. See the [user guide](docs/guide.md#checking-stream-quality) for measurement steps.
 
