@@ -5,6 +5,32 @@ import WebKit
 
 @MainActor
 struct WindowControlsTests {
+    @Test func miniPlayerCorrectsAHeightClampedByThePreviousLayout() async throws {
+        _ = NSApplication.shared
+        let suite = "MiniLayout-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let controls = WindowControls(defaults: defaults)
+        controls.attach(window)
+        let regular = window.frame
+        controls.toggleMiniPlayer()
+        controls.applyFrame()
+        let compact = window.frame
+        var clamped = compact
+        clamped.size.height = 502
+        window.setFrame(clamped, display: false)
+        #expect(window.frame.height > compact.height)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(window.frame.size == compact.size)
+        controls.toggleMiniPlayer()
+        controls.applyFrame()
+        #expect(window.frame == regular)
+    }
+
     @Test(.timeLimit(.minutes(1))) func miniPlayerShortcutTogglesOncePerPress() async throws {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()
