@@ -45,8 +45,8 @@ struct WelcomePanel: View {
 
     private var version: String {
         let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? WhatsNew.release
-        let build = info?["CFBundleVersion"] as? String ?? "11"
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.1.1"
+        let build = info?["CFBundleVersion"] as? String ?? "12"
         return "Version \(version) (\(build))"
     }
 
