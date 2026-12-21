@@ -5,6 +5,8 @@ import WebKit
 /// Navigation, an empty catalogue and a WebKit evaluation that never returns
 /// have no usable playback samples. PlaybackSession owns video stalls instead.
 struct LoadMonitor {
+    enum Feedback { case cover, spinner }
+
     enum Route {
         case startup, authentication, catalogue, player
 
@@ -22,6 +24,16 @@ struct LoadMonitor {
                           ["login", "signin", "loginhelp", "signup", "loginwithcode"].contains($0.lowercased())
                       }) else { return nil }
                 self = .authentication
+            }
+        }
+
+        // A committed catalogue can paint before loading finishes. Leave
+        // the progress bar visible without covering the page between probes.
+        func feedback(document: Int) -> Feedback? {
+            switch self {
+            case .startup, .player: .cover
+            case .catalogue: document == 0 ? .cover : .spinner
+            case .authentication: nil
             }
         }
 
@@ -155,7 +167,7 @@ struct LoadingOverlay: View {
     @ObservedObject var controls: WindowControls
     @ObservedObject var history: WatchHistory
     @State private var monitor = LoadMonitor()
-    @State private var cover = false
+    @State private var feedback: LoadMonitor.Feedback?
     @State private var message: String?
     @State private var dismissed: Page?
 
@@ -199,11 +211,16 @@ struct LoadingOverlay: View {
     var body: some View {
         ZStack(alignment: .top) {
             if !watch.suspended && !blocked {
-                if cover && !session.reading.playingVideo && message == nil {
-                    loadingCover.allowsHitTesting(false)
-                } else if browser.loading && message == nil && !session.reading.playingVideo {
-                    ProgressView(value: browser.progress).progressViewStyle(.linear)
-                        .accessibilityLabel("Loading Netflix").allowsHitTesting(false)
+                if message == nil && !session.reading.playingVideo {
+                    if feedback == .cover {
+                        loadingCover.allowsHitTesting(false)
+                    } else if browser.loading {
+                        ProgressView(value: browser.progress).progressViewStyle(.linear)
+                            .accessibilityLabel("Loading Netflix").allowsHitTesting(false)
+                    } else if feedback == .spinner {
+                        ProgressView().controlSize(.small).padding()
+                            .accessibilityLabel("Loading Netflix").allowsHitTesting(false)
+                    }
                 }
                 if let message {
                     RetryNotice(message: message, retry: { retry(page) }, dismiss: {
@@ -269,7 +286,7 @@ struct LoadingOverlay: View {
 
     private func observe(_ target: Watch) async {
         guard !Task.isCancelled, target == watch else { return }
-        cover = false
+        feedback = nil
         message = nil
         let url = target.page.url
         guard let route = LoadMonitor.Route(url: url, document: target.page.document) else {
@@ -294,12 +311,12 @@ struct LoadingOverlay: View {
             if blocked {
                 _ = monitor.observe(.blocked, limit: 0, now: now)
                 message = nil
-                cover = false
+                feedback = nil
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 continue
             }
             if !player, probe.result == "ready" || probe.result == "blocked" {
-                cover = false
+                feedback = nil
                 message = nil
                 return
             }
@@ -312,7 +329,7 @@ struct LoadingOverlay: View {
                 sample = .catalogue
             }
             let waiting = route == .startup || browser.loading || (player ? session.reading.state == nil : probe.result == "blank")
-            cover = route != .authentication && waiting && now - started < .seconds(7)
+            feedback = waiting && now - started < .seconds(7) ? route.feedback(document: target.page.document) : nil
             let canRetry = controls.window?.isKeyWindow == true && browser.webView.url == url &&
                 route.permitsAutomaticRetry(document: browser.document, loading: browser.loading,
                                              confirmedBlank: probe.confirmedBlank(at: now))

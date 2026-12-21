@@ -62,6 +62,16 @@ struct LoadMonitorTests {
         }
     }
 
+    @Test func catalogueCanPaintWhileOtherResourcesAreLoading() throws {
+        typealias Route = LoadMonitor.Route
+        let catalogue = try #require(Route(url: Catalogue.home.url, document: 0))
+        #expect(Route.startup.feedback(document: 0) == .cover)
+        #expect(catalogue.feedback(document: 0) == .cover)
+        #expect(catalogue.feedback(document: 1) == .spinner)
+        #expect(Route.authentication.feedback(document: 0) == nil)
+        #expect(Route.player.feedback(document: 2) == .cover)
+    }
+
     @Test func startupAuthenticationAndHungReadsRequireManualAction() throws {
         typealias Route = LoadMonitor.Route
         #expect(Route(url: nil, document: 0) == .startup)
