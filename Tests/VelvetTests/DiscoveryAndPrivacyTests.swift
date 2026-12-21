@@ -9,24 +9,56 @@ struct DiscoveryAndPrivacyTests {
     private let one = "/watch/100"
     private let two = "/watch/101"
 
+    private actor Storage: AppLockStorage {
+        var state: LockEnrollment
+        let unavailable: Bool
+        let readOnly: Bool
+        init(_ state: LockEnrollment = .neverConfigured, unavailable: Bool = false, readOnly: Bool = false) {
+            self.state = state
+            self.unavailable = unavailable
+            self.readOnly = readOnly
+        }
+        func read() throws -> LockEnrollment {
+            if unavailable { throw CocoaError(.fileReadNoPermission) }
+            return state
+        }
+        func write(_ enabled: Bool) throws {
+            if unavailable || readOnly { throw CocoaError(.fileWriteNoPermission) }
+            state = enabled ? .enabled : .disabled
+        }
+    }
+
     @Test func authenticationFailureDoesNotChangeTheLock() async throws {
         let suite = "Gate-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let declined = AppLock(defaults: defaults, domain: suite) { _ in false }
+        let storage = Storage()
+        let declined = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in false })
+        #expect(!declined.ready && declined.enabled)
+        await declined.prepare()
         await declined.setEnabled(true)
         #expect(!declined.enabled && declined.failed && !defaults.bool(forKey: AppLock.key))
-        let accepted = AppLock(defaults: defaults, domain: suite) { _ in true }
+        #expect(await storage.state == .neverConfigured)
+        let accepted = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in true })
+        await accepted.prepare()
         await accepted.setEnabled(true)
         #expect(accepted.enabled && !accepted.failed && defaults.bool(forKey: AppLock.key))
-        let restarted = AppLock(defaults: defaults, domain: suite) { _ in false }
+        defaults.set(false, forKey: AppLock.key)
+        let restarted = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in false })
+        await restarted.prepare()
         await restarted.setEnabled(false)
-        #expect(restarted.enabled && restarted.failed && defaults.bool(forKey: AppLock.key))
+        #expect(restarted.enabled && restarted.failed)
+        #expect(await storage.state == .enabled)
+        defaults.removePersistentDomain(forName: suite)
+        let cleared = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in false })
+        await cleared.prepare()
+        #expect(cleared.enabled)
         await accepted.setEnabled(false)
+        #expect(await storage.state == .disabled)
         #expect(!defaults.bool(forKey: AppLock.key))
     }
 
-    @Test func temporaryPreferencesCannotDisableSavedAppLock() throws {
+    @Test func temporaryPreferencesCannotDisableSavedAppLock() async throws {
         let suite = "Gate-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -36,15 +68,83 @@ struct DiscoveryAndPrivacyTests {
 
         #expect(!defaults.bool(forKey: AppLock.key))
         #expect(defaults.integer(forKey: "lockMinutes") == 0)
-        #expect(AppLock.isRequired(defaults: defaults, domain: suite))
-        let lock = AppLock(defaults: defaults, domain: suite)
+        let storage = Storage()
+        let lock = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in true })
+        await lock.prepare()
         #expect(lock.enabled && lock.idleMinutes == 5)
+        #expect(await storage.state == .neverConfigured)
+        #expect(await lock.authorizeUnlock())
+        #expect(await storage.state == .enabled)
         lock.idleMinutes = 1
         #expect(AppLock(defaults: defaults, domain: suite).idleMinutes == 1)
         lock.idleMinutes = 0
         #expect(AppLock(defaults: defaults, domain: suite).idleMinutes == 0)
         defaults.set(-1, forKey: "lockMinutes")
         #expect(AppLock(defaults: defaults, domain: suite).idleMinutes == 15)
+    }
+
+    @Test func failedFirstWriteLeavesNoLockButFailedRepairPreservesIt() throws {
+        let marker = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        func fail() throws { throw CocoaError(.fileWriteNoPermission) }
+        #expect(throws: CocoaError.self) { try KeychainAppLock.withMarker(at: marker, save: fail) }
+        #expect(try KeychainAppLock.enrollment(data: nil, marker: marker) == .neverConfigured)
+        try KeychainAppLock.withMarker(at: marker) {}
+        defer { try? FileManager.default.removeItem(at: marker) }
+        #expect(throws: CocoaError.self) { try KeychainAppLock.withMarker(at: marker, save: fail) }
+        #expect(try KeychainAppLock.enrollment(data: nil, marker: marker) == .needsRepair)
+    }
+
+    @Test func missingOrMalformedEnrollmentRequiresAuthenticatedRepair() async throws {
+        let suite = "Gate-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let marker = FileManager.default.temporaryDirectory.appending(component: suite, directoryHint: .isDirectory)
+        #expect(try KeychainAppLock.enrollment(data: nil, marker: marker) == .neverConfigured)
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        #expect(try KeychainAppLock.enrollment(data: nil, marker: marker) == .needsRepair)
+        #expect(try KeychainAppLock.enrollment(data: Data([0, 1]), marker: marker) == .needsRepair)
+        #expect(try KeychainAppLock.enrollment(data: Data([1]), marker: marker) == .enabled)
+        #expect(try KeychainAppLock.enrollment(data: Data([0]), marker: marker) == .disabled)
+        let storage = Storage(.needsRepair)
+        let denied = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in false })
+        await denied.prepare()
+        #expect(denied.enabled)
+        #expect(await !denied.authorizeUnlock())
+        #expect(await storage.state == .needsRepair)
+        let lock = AppLock(defaults: defaults, domain: suite, storage: storage, authenticate: { _ in true })
+        await lock.prepare()
+        #expect(await lock.authorizeUnlock())
+        #expect(await storage.state == .enabled)
+    }
+
+    @Test func inaccessibleStorageKeepsTheGateClosedAndFailedWritesKeepEnrollment() async throws {
+        let suite = "Gate-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let browser = Browser()
+        let lock = AppLock(defaults: defaults, domain: suite, storage: Storage(unavailable: true), authenticate: { _ in true })
+        await lock.prepare()
+        if await lock.authorizeUnlock() { Issue.record("Unlocked without resolving enrollment") }
+        #expect(lock.storageFailed && lock.enabled && browser.accessLocked && !browser.hasStartedNavigation)
+        let readOnly = AppLock(defaults: defaults, domain: suite, storage: Storage(.enabled, readOnly: true), authenticate: { _ in true })
+        await readOnly.prepare()
+        await readOnly.setEnabled(false)
+        #expect(readOnly.enabled && readOnly.storageFailed)
+    }
+
+    @Test(arguments: [true, false]) func managedPolicyTakesPrecedence(required: Bool) async throws {
+        let suite = "Gate-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = Storage(required ? .disabled : .enabled)
+        let lock = AppLock(defaults: defaults, domain: suite, storage: storage, forcedPolicy: { required }) { _ in
+            Issue.record("A managed setting cannot be edited")
+            return true
+        }
+        await lock.prepare()
+        await lock.setEnabled(!required)
+        #expect(lock.enabled == required && lock.managed)
     }
 
     @Test func idleOnlyLocksAfterTheConfiguredDelay() {
