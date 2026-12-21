@@ -3,7 +3,7 @@ import SwiftUI
 struct WhatsNew: View {
     // One introduction per feature release. Existing 1.0 users only have
     // the original welcome flag, and new users get a single welcome sheet.
-    static let release = "1.1"
+    static let release = "1.2"
     static let seenKey = "lastIntroducedRelease"
 
     static func introduction(welcomed: Bool, seen: String) -> AppSheet? {
@@ -23,12 +23,10 @@ struct WhatsNew: View {
                     .font(.system(.largeTitle, design: .rounded, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
             }
-            feature("circle.lefthalf.filled", "Go completely black", "Choose OLED in Settings → General for true black backgrounds.")
-            feature("sidebar.left", "Make the sidebar yours", "Hide items or reorder sections with Customize Sidebar. Use the magnifying glass beside Velvet for Universal Search (⌘K).")
-            feature("magnifyingglass", "Search while you watch", "Press ⌘F to find and queue titles from the recommendations already on Home. Your video keeps playing in the corner.")
-            feature("bookmark", "Undo a deletion", "Press ⌘Z in Bookmarks to bring back the last scene you deleted, including its notes.")
-            feature("moon", "Stay up a little longer", "Add 15 minutes to a running countdown in Playback → Sleep Timer.")
-            feature("arrow.down.circle", "Keep Velvet up to date", "Velvet checks for updates at launch. You can turn this off in Settings → General.")
+            feature("pause.circle", "Pause in full screen", "Fixed a problem that could leave the player blank when you paused a video.")
+            feature("rectangle.on.rectangle", "Browse while you watch", "With Netflix’s player in full screen, press ⌘0 to browse in the original window. Previews stay silent.")
+            feature("rectangle.stack", "Find an episode", "Press ⌘E to see the current series. If the list is read-only, choose Show in Netflix to pick an episode.")
+            feature("play.rectangle", "Return to your video", "Return to Player takes you back to full screen. Exit Full Screen brings the video into this window.")
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }
