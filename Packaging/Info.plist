@@ -9,8 +9,8 @@
     <key>CFBundleIdentifier</key><string>local.inetflix.prototype</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
-    <key>CFBundleShortVersionString</key><string>1.1.1</string>
-    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>1.2.0</string>
+    <key>CFBundleVersion</key><string>13</string>
     <key>VelvetUpdatePublicKey</key><string>bUAs+MGXOIEb1j+Qb6Ijl4XoRBev51kiq/vRbdx1TKE=</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
