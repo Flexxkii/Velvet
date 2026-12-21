@@ -1,12 +1,23 @@
-# Netflix playback test
+# Velvet playback tests
 
-## iNetflix 1.0.0
+## Velvet 1.0.0
+
+The renamed app uses the same macOS bundle identifier and sandbox. After relaunch, Home showed the same signed-in profile and exact resume position. The sidebar, app menu and About panel all showed Velvet. All 242 release tests passed across 34 suites. Both packaged copies passed signature checks and matched the app in `build/Velvet.app`.
+
+| File | SHA-256 |
+| --- | --- |
+| Velvet-1.0.0.dmg | `6ce13791d7aedb9ea98377d61e582c0b0b83bec5c1a7041af1c796e7a95c3cf5` |
+| Velvet-1.0.0.zip | `82690b22ecbc8ef2beae987505b4048bd8ae909cd393fbe30dd8aed33d5a80d6` |
+
+The playback measurements below predate the rename. Git revision `dc8d8f8` records the original filenames and checksums.
+
+## Original 1.0.0 release
 
 Tested on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with the built-in Liquid Retina XDR display. The episode was [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). Netflix supplied the protected stream in the original WKWebView with WebKit’s default session and user agent. These measurements describe the incoming video. They do not measure display brightness, physical 4K pixels or HDR tone mapping.
 
 ### Packaged release
 
-**iNetflix 1.0.0 (build 10) received 3840 × 2160 Dolby Vision in the standard window, embedded Home player, floating Mini Player and Cinema Mode.** Netflix reported Playing at 23.976 fps with `dvhe.05.01` and HDR support at every checkpoint below. The signed app was identical to the app extracted from the ZIP and the one mounted from the DMG. The catalogue and episode loaded without a manual retry on this run.
+**Version 1.0.0 (build 10) received 3840 × 2160 Dolby Vision in the standard window, embedded Home player, floating Mini Player and Cinema Mode.** Netflix reported Playing at 23.976 fps with `dvhe.05.01` and HDR support at every checkpoint below. The signed app was identical to the app extracted from the ZIP and the one mounted from the DMG. The catalogue and episode loaded without a manual retry on this run.
 
 | Mode | Position (s) | Stream | Video (kbps) | Frames | Dropped | Corrupted |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -60,14 +71,14 @@ The release test run passed **242 tests across 34 suites**. The build targets ma
 
 | File | SHA-256 |
 | --- | --- |
-| iNetflix-1.0.0.dmg | `7d24e223e5dabf8d1275ce03b95a9729ab00952968b6bd55ba8c3414301db57e` |
-| iNetflix-1.0.0.zip | `21b0fb87d2374b0482573e8bf2799569f70a55821461e91eff349568b27ebab9` |
+| Original 1.0.0 DMG | `7d24e223e5dabf8d1275ce03b95a9729ab00952968b6bd55ba8c3414301db57e` |
+| Original 1.0.0 ZIP | `21b0fb87d2374b0482573e8bf2799569f70a55821461e91eff349568b27ebab9` |
 
 Live tests used the internal display on macOS 27.3. External monitor selection and dimming, physical media keys, hardware authentication, other profiles, end-of-episode autoplay, repeat replay, forced sleep and network outages, a full VoiceOver session, Reduce Motion and increased contrast were not exercised on the live account. No separate CPU or memory benchmark was run. Catalogue cards, metadata and controls depend on Netflix’s visible page. The session cache is bounded and scoped to the viewer. Submitting a new Netflix search or loading a different catalogue during playback navigates the single player away from the video.
 
 Codex implemented Home, embedded playback, profile settings, the native shell, icon and packaging, integrated the work and ran live playback tests. The languages06 worker contributed native search, mini09 contributed Cinema Mode and window transitions, and review07 contributed playback recovery, Smart Replay and Smart Up Next. The review09 worker independently reviewed the changes. Follow-up fixes covered profile identification, clearing cached data, library navigation during episode selection, screen transitions, App Lock and access to the last row behind the embedded video.
 
-## iNetflix 0.9.0
+## Version 0.9.0
 
 **The packaged app received 3840 × 2160 Dolby Vision in a standard window, immersive playback, Mini Player and Cinema Mode.** One manual Retry was needed before the player started. Once it started, the same stream continued through the window changes. These measurements describe the incoming Netflix stream on this Mac. They do not measure display brightness or HDR tone mapping.
 
@@ -117,17 +128,17 @@ The revised window sizing passed two Mini Player → standard window → Cinema 
 | Cinema Mode, toolbar hidden | 868.827 | 3840 × 2160 | 11,388 | 672 | 0 |
 | After Cinema Mode | 871.127 | 3840 × 2160 | 17,680 | 717 | 1 |
 
-The native monitor measured 16.6 seconds to 4K after playback began and 100% Dolby Vision over 16.5 seconds of measured codec time at one checkpoint. A separate 3.2 seconds had no codec reading. Earlier in the test the player paused around a window change and was resumed manually. A Smart Replay attempt failed to reach the requested position. On retry the timeline changed from 874.197 to 859.198 seconds, and iNetflix reported that subtitles were already on. Netflix’s drop counter increased during replay and the later manual seek. The table covers the window changes before those seeks.
+The native monitor measured 16.6 seconds to 4K after playback began and 100% Dolby Vision over 16.5 seconds of measured codec time at one checkpoint. A separate 3.2 seconds had no codec reading. Earlier in the test the player paused around a window change and was resumed manually. A Smart Replay attempt failed to reach the requested position. On retry the timeline changed from 874.197 to 859.198 seconds, and the app reported that subtitles were already on. Netflix’s drop counter increased during replay and the later manual seek. The table covers the window changes before those seeks.
 
 ### Build and verification scope
 
-The release run passed 214 tests across 31 suites. The app targets macOS 14 and links the macOS 27.3 SDK. Strict signature verification, plist checks, archive integrity and byte comparison of the packaged executable passed. The local build is ad hoc signed and unnotarized. SHA-256 for iNetflix-0.9.0.zip is `85912ff9b8d345ed4120622a2c54f70085f45849219c261dbf1f8d1345648e2b`.
+The release run passed 214 tests across 31 suites. The app targets macOS 14 and links the macOS 27.3 SDK. Strict signature verification, plist checks, archive integrity and byte comparison of the packaged executable passed. The local build is ad hoc signed and unnotarized. SHA-256 for the original 0.9.0 ZIP is `85912ff9b8d345ed4120622a2c54f70085f45849219c261dbf1f8d1345648e2b`.
 
 Only macOS 27.3 and the internal display were exercised live. Hardware authentication, physical media keys, external display blanking, a full VoiceOver session, automatic queue advancement, caption styling across titles and comparison export through the file panel were not tested on the live account. Recommendations and controls depend on what Netflix renders for each profile and title.
 
 Implementation and live checks by Codex. The mini09 worker contributed Mini Player, Cinema Mode and Now Playing. The languages06 worker contributed captions, replay and catalogue fixtures. The review07 worker contributed diagnostics, recovery and shortcuts. The review09 worker independently reviewed app lock, navigation and playback handoffs.
 
-## iNetflix 0.8.0
+## Version 0.8.0
 
 Tested on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display. The test title was [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). The app retained the existing Netflix login and local 0.7 profile. Playback used a single WKWebView with the default WebKit data store and user agent.
 
@@ -152,7 +163,7 @@ Window capture sizes changed between 2360 × 1480, 3024 × 1898 and 1024 × 576 
 - Play Next added the current episode. Up Next showed 39 minutes and a finish time. Removing the item and choosing Undo restored the item and estimate. The episode navigator offered a queue action on each of the four chapters. Netflix’s visible catalogue exposed details links only. Quick Add offered the watch-link fallback. Rendered watch-link discovery was verified with an isolated WebKit fixture.
 - Interface settings showed the built-in display and separate current and potential HDR headroom. There was no second display to physically disconnect or dim.
 - Smart Replay initially returned without moving the playhead. The revised implementation first tries the timeline. When that fails and a segment is unavailable, the app uses Netflix’s own skip controls to load it, then seeks inside the buffer to the original target. On a subsequent live run, a paused video moved from 703.215 to 688.215 seconds and resumed with its English (CC) selection intact. At a later paused checkpoint after multiple seeks, Netflix reported 135 dropped frames out of 1,611. Seek discontinuities can raise this cumulative counter.
-- The menu bar controller showed artwork, 4K, time remaining, volume and transport controls. Its Pause button stopped the player. Toggling Private Viewing replaced the title and artwork with a private indicator. Turning it off restored the title. **Show iNetflix** returned to the main window.
+- The menu bar controller showed artwork, 4K, time remaining, volume and transport controls. Its Pause button stopped the player. Toggling Private Viewing replaced the title and artwork with a private indicator. Turning it off restored the title. The menu bar’s Show command returned to the main window.
 - Review identified edge cases around profile-scoped deletion, lock and pause interruptions, hidden library editors, fast episode transitions and position confirmation. The fixes preserve manual pauses, keep already-confirmed temporary subtitles eligible for restoration and bind episode removal to its selected player, document and profile.
 
 ### Final signed release
@@ -176,15 +187,15 @@ Window capture sizes changed between 2360 × 1480, 3024 × 1898 and 1024 × 576 
 
 ### Build and verification scope
 
-The release test run passed all 168 tests across 27 suites. The packaged executable targets macOS 14 and links the macOS 27.3 SDK. Strict code signature verification, plist validation, ZIP integrity and byte comparison of the archived and tested executable passed. The local bundle is ad hoc signed and unnotarized. SHA-256 for iNetflix-0.8.0.zip is `621f0c5e8df8733fb95745b8c6a0e6e0bbe41135055bb1862d6cf504398fb3d6`.
+The release test run passed all 168 tests across 27 suites. The packaged executable targets macOS 14 and links the macOS 27.3 SDK. Strict code signature verification, plist validation, ZIP integrity and byte comparison of the archived and tested executable passed. The local bundle is ad hoc signed and unnotarized. SHA-256 for the original 0.8.0 ZIP is `621f0c5e8df8733fb95745b8c6a0e6e0bbe41135055bb1862d6cf504398fb3d6`.
 
 Automatic sleep, lock, network recovery, multi-display fallback and end-of-title handoff were checked with automated tests or code review. No physical display disconnect, account sign-out, forced system lock, network outage or full-episode autoplay test was performed. Live Netflix controls and labels can change.
 
 The main agent integrated the release and ran the live checks. The Cinema Mode, language and quality workers contributed implementation and tests. A separate reviewer checked the integration and reviewed the corrections.
 
-## iNetflix 0.7.0
+## Version 0.7.0
 
-**Netflix delivered 3840 × 2160 Dolby Vision in Cinema Mode, the regular window, immersive playback and Mini Player.** Tested on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display, using [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). iNetflix keeps a single WKWebView with the default WebKit data store and user agent. The existing Netflix login and local 0.6 history survived the update.
+**Netflix delivered 3840 × 2160 Dolby Vision in Cinema Mode, the regular window, immersive playback and Mini Player.** Tested on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display, using [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). The app keeps a single WKWebView with the default WebKit data store and user agent. The existing Netflix login and local 0.6 history survived the update.
 
 ### First live run
 
@@ -235,7 +246,7 @@ All 139 release tests passed, with 86 app tests and 53 playback tests. Tests cov
 
 The app targets macOS 14 with SDK 27.3. Only macOS 27.3 and the internal display were exercised live. External display switching, a complete automatic queue handoff, an actual track change, library file panels, VoiceOver and a sustained drop alert were not exercised on the live account. The local build has an ad hoc signature and has not been notarized. Signature verification, both property lists, archive integrity and byte comparison of the packaged executable passed.
 
-## iNetflix 0.6.0
+## Version 0.6.0
 
 **Netflix delivered a 3840 × 2160 Dolby Vision stream in the main window, immersive view, macOS full screen and Mini Player.** The signed local build played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display. The app retained the same WKWebView, default user agent and Netflix player across window changes.
 
@@ -273,7 +284,7 @@ All 112 release tests passed across the two targets. The local ad hoc signature 
 
 Codex implemented and verified the library, bookmarking, automation and app integration. The episode, language and quality agents contributed the navigator, language controls, Quick Actions, immersive controls, diagnostics and focused tests. Independent review identified account-boundary cleanup, completion on postplay transitions, stale season results and seeking with a hidden timeline. The release includes the corresponding corrections.
 
-## iNetflix 0.5.0
+## Version 0.5.0
 
 **Verified a 3840 × 2160 Dolby Vision stream in the standard window, immersive view, macOS full screen and Mini Player.** The app played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) on 21 December 2026 on an Apple M5 Pro running macOS 27.3 with its built-in Liquid Retina XDR display. The WKWebView retained the default user agent and Netflix’s own playback pipeline.
 
@@ -304,13 +315,13 @@ The 4K measurement describes the incoming stream. The window scales it to fit. P
 
 ### Verification scope
 
-All 77 release tests passed across the Playback and iNetflix targets. Tests included isolated WebKit pages for visible, hidden and disabled controls, form focus, profile recognition, buffered position recovery and report filtering. Other checks covered retry caps, timer expiry and cancellation, audio output classification, system notifications, Mini Player geometry and the media command adapter. The local ad hoc signature and both property lists verified. The app targets macOS 14 and was built with SDK 27.3. Only macOS 27.3 was exercised live.
+All 77 release tests passed across the Playback and app targets. Tests included isolated WebKit pages for visible, hidden and disabled controls, form focus, profile recognition, buffered position recovery and report filtering. Other checks covered retry caps, timer expiry and cancellation, audio output classification, system notifications, Mini Player geometry and the media command adapter. The local ad hoc signature and both property lists verified. The app targets macOS 14 and was built with SDK 27.3. Only macOS 27.3 was exercised live.
 
 The Mac automation service timed out when opening the Dock and Control Center. Their actions, physical media keys, AirPods and headphone removal remain unverified live. No real lock, network outage, system sleep, automatic quit, episode boundary or account switch was forced. Profile recognition depends on visible Netflix labels. Local history uses the profile name, so matching names can share an entry. Clear local history in Advanced settings when changing accounts.
 
 Codex implemented and verified the app integration. The Mini Player, quality and system agents implemented their respective components and focused tests. Independent review identified profile-switcher ambiguity, accidental resume after an offline pause, retry cancellation, buffered seeking and audio monitoring gaps. The release includes the corresponding corrections.
 
-## iNetflix 0.4.0
+## Version 0.4.0
 
 **Verified 3840 × 2160 Dolby Vision in the main window and Mini Player** on 21 December 2026 on an Apple M5 Pro Mac running macOS 27.3 with its built-in Liquid Retina XDR display. The signed-in WebKit session played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). Netflix reported the following measurements on the playing bitrate line while rendering was active.
 
@@ -335,7 +346,7 @@ Codex implemented and verified the app integration. The Mini Player, quality and
 
 Codex implemented the window and player integration and ran the live checks. The recovery, media and playback agents contributed the stall detector, Now Playing adapter and quality panel with focused tests. Independent review identified blocking dialogs, unready video, sidebar persistence and minimize timing as edge cases.
 
-## iNetflix 0.3.0
+## Version 0.3.0
 
 **Verified 3840 × 2160 Dolby Vision in immersive playback** on 21 December 2026 on the Apple M5 Pro Mac running macOS 27.3 with its built-in Liquid Retina XDR display. The signed-in WebKit session played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) with the default user agent. Each sample below uses Netflix’s playing bitrate during active playback.
 
@@ -358,7 +369,7 @@ All 23 release tests passed, including isolated WebKit fixtures, the state-only 
 
 Codex integrated and tested the release. The sidebar agent refined the native controls, the playback agent added catalogue fixtures, and the independent reviewer identified the WebKit full-screen window transition and toolbar hover cases addressed in this build.
 
-## iNetflix 0.2.0
+## Version 0.2.0
 
 **Verified 3840 × 2160 Dolby Vision** on 21 December 2026 with macOS 27.3, the Apple M5 Pro and the built-in Liquid Retina XDR display. The app used Netflix’s own player with no user-agent changes. These measurements came from [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554) during active playback in a window.
 
@@ -380,7 +391,7 @@ Codex implemented and tested the window and integrated contributions from the ic
 
 ## Original prototype
 
-Tested on 21 December 2026 using iNetflix revision `054d4c6` on macOS 27.3, Apple M5 Pro, built-in 3024 × 1964 Liquid Retina XDR display and AC power. The app opened Netflix directly in the system WKWebView with the default user agent. The user signed into the app and selected the profile.
+Tested on 21 December 2026 using revision `054d4c6` on macOS 27.3, Apple M5 Pro, built-in 3024 × 1964 Liquid Retina XDR display and AC power. The app opened Netflix directly in the system WKWebView with the default user agent. The user signed into the app and selected the profile.
 
 ### Active video
 
@@ -390,12 +401,12 @@ Tested on 21 December 2026 using iNetflix revision `054d4c6` on macOS 27.3, Appl
 | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | Chrome 159 | 100.897 | 1920 × 1080 | 2,114 | av01.0.04M.08 | 478 | 0 |
 | Safari 27.3 | 139.684 | 3840 × 2160 | 11,388 | dvhe.05.01 | 1,435 | 0 |
-| iNetflix | 148.566 | 1280 × 720 | 425 | dvhe.05.01 | 237 | 0 |
-| iNetflix | 169.124 | 1920 × 1080 | 604 | dvhe.05.01 | 754 | 0 |
-| iNetflix | 175.142 | 1920 × 1080 | 860 | dvhe.05.01 | 895 | 0 |
-| iNetflix | 189.180 | 3840 × 2160 | 3,205 | dvhe.05.01 | 1,227 | 0 |
-| iNetflix | 192.189 | 3840 × 2160 | 3,205 | dvhe.05.01 | 1,321 | 0 |
-| iNetflix | 198.962 | 3840 × 2160 | 7,460 | dvhe.05.01 | 1,462 | 0 |
+| Prototype | 148.566 | 1280 × 720 | 425 | dvhe.05.01 | 237 | 0 |
+| Prototype | 169.124 | 1920 × 1080 | 604 | dvhe.05.01 | 754 | 0 |
+| Prototype | 175.142 | 1920 × 1080 | 860 | dvhe.05.01 | 895 | 0 |
+| Prototype | 189.180 | 3840 × 2160 | 3,205 | dvhe.05.01 | 1,227 | 0 |
+| Prototype | 192.189 | 3840 × 2160 | 3,205 | dvhe.05.01 | 1,321 | 0 |
+| Prototype | 198.962 | 3840 × 2160 | 7,460 | dvhe.05.01 | 1,462 | 0 |
 
 ### Result
 
