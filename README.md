@@ -18,16 +18,22 @@
 **Velvet** is an independent Mac app for watching Netflix. Browse your library while an episode plays in the corner, bookmark a favourite scene, or replay a line you missed with subtitles just for those few seconds.
 
 <p align="center">
-  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.0.0/Velvet-1.0.0-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.0.0 for Apple silicon (unnotarized DMG)"></a><br>
+  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.1.0/Velvet-1.1.0-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.1.0 for Apple silicon (unnotarized DMG)"></a><br>
   <strong>Unnotarized</strong> · Apple&nbsp;silicon · macOS&nbsp;14+<br>
-  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.0.0">v1.0.0 and checksum</a> · <a href="#build-and-run">Build from source</a>
+  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.1.0">v1.1.0 and checksum</a> · <a href="#build-and-run">Build from source</a>
 </p>
 
-![Velvet Home showing the New & Popular catalogue, native sidebar and search controls](docs/images/home.png)
+![Velvet 1.1 in OLED mode with the New & Popular catalogue and a customized sidebar](docs/images/home.png)
+
+### New in Velvet 1.1
+
+Choose **OLED** in Settings → General for black backgrounds. Use the sliders beside **Velvet** to hide sidebar items and reorder sections. The magnifying glass next to it opens Universal Search (⌘K).
+
+While watching, press **⌘F** to search the titles already loaded on Home and add one to Up Next without leaving your video. You can also undo a deleted bookmark with **⌘Z** and extend a running sleep timer by **15 minutes**. Reopen the highlights from **Help → What’s New in Velvet**.
 
 ## Installation
 
-The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.0.0/Velvet-1.0.0-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** Gatekeeper rejected this build in testing, so macOS may block it on first launch. Review [Apple’s guidance](https://support.apple.com/en-us/102445) or [build it locally](#build-and-run).
+The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.1.0/Velvet-1.1.0-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** Gatekeeper rejected this build in testing, so macOS may block it on first launch. Review [Apple’s guidance](https://support.apple.com/en-us/102445) or [build it locally](#build-and-run).
 
 1. Open the DMG and drag **Velvet** onto **Applications**.
 2. Eject the disk image and open Velvet from Applications.
@@ -39,6 +45,12 @@ The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.0.0/Velve
 <p align="center"><img src="docs/images/installer.png" width="600" alt="Velvet disk image with a sunset over a lake and arrows from the app to the Applications folder"></p>
 
 </details>
+
+### Updating
+
+**Coming from 1.0?** Quit Velvet and install the new DMG once, replacing the old app. Starting with 1.1, Velvet checks GitHub at launch. Disable this in **Settings → General → Check for updates at launch** or check manually with **Velvet → Check for Updates…**.
+
+Velvet verifies the signed release information and the downloaded disk image before opening it. You finish installation in Finder. [How updates work](docs/guide.md#software-updates)
 
 ## Build and run
 

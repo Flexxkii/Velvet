@@ -25,6 +25,52 @@ struct SleepTimerTests {
         #expect(actions == ["pause", "quit check"])
     }
 
+    @Test func extensionsKeepPartialMinutesAndMoveTheAutoplayCutoff() {
+        var instant = ContinuousClock.now
+        var pauses = 0
+        let timer = SleepTimer(now: { instant }, quitIfRequested: {})
+        timer.onExpire = { pauses += 1 }
+        timer.observe(path: episode, state: "Playing")
+        timer.start(minutes: 15)
+        instant += .seconds(15 * 60 - 20)
+        #expect(timer.canExtend && !timer.permitsAdvance)
+        timer.addFifteenMinutes()
+        #expect(timer.remainingMinutes == 16 && timer.permitsAdvance)
+        timer.addFifteenMinutes()
+        #expect(timer.remainingMinutes == 31)
+        instant += .seconds(20)
+        timer.observe(path: next, state: "Playing")
+        #expect(pauses == 0)
+        instant += .seconds(30 * 60 - 1)
+        timer.observe(path: next, state: "Playing")
+        #expect(!timer.permitsAdvance && pauses == 0)
+        instant += .seconds(1)
+        timer.observe(path: next, state: "Playing")
+        #expect(pauses == 1 && !timer.canExtend)
+    }
+
+    @Test func extensionIgnoresEpisodeCancelledAndExpiredTimers() {
+        var instant = ContinuousClock.now
+        var pauses = 0
+        let timer = SleepTimer(now: { instant }, quitIfRequested: {})
+        timer.onExpire = { pauses += 1 }
+        timer.observe(path: episode, state: "Playing", position: 100, duration: 200)
+        timer.endAfterEpisode()
+        #expect(!timer.canExtend)
+        timer.addFifteenMinutes()
+        #expect(timer.endsWithEpisode && timer.remainingMinutes == 2)
+        timer.start(minutes: 15)
+        timer.cancel()
+        timer.addFifteenMinutes()
+        #expect(!timer.canExtend && timer.remainingMinutes == nil)
+        timer.start(minutes: 15)
+        instant += .seconds(15 * 60)
+        #expect(!timer.canExtend)
+        timer.addFifteenMinutes()
+        timer.observe(path: episode)
+        #expect(pauses == 1 && timer.remainingMinutes == nil)
+    }
+
     @Test func cancelAndReplacementDisarmEarlierDeadlines() {
         var instant = ContinuousClock.now
         var actions = 0

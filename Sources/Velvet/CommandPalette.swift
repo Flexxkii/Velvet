@@ -145,6 +145,7 @@ struct CommandPalette: View {
     @AppStorage("skipForward") private var forward = 10
     @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @State private var selection: QuickAction.Target?
+    @State private var confirmingSearch = false
 
     private var player: Bool { browser.canShowInfo && !browser.loading }
 
@@ -203,7 +204,12 @@ struct CommandPalette: View {
             .padding(.horizontal, 18).padding(.vertical, 10)
         }
         .frame(width: 600, height: 432)
-        .onChange(of: query) { selection = nil }
+        .confirmNetflixSearch(isPresented: $confirmingSearch) {
+            guard !browser.accessLocked, browser.sheet == .palette else { return }
+            browser.sheet = nil
+            browser.submitSearch(query, history: history)
+        }
+        .onChange(of: query) { selection = nil; confirmingSearch = false }
         .onChange(of: filter) { selection = nil }
         .onChange(of: history.profileKey) { browser.sheet = nil }
         .onChange(of: browser.accessLocked) { if browser.accessLocked { browser.sheet = nil } }
@@ -249,6 +255,7 @@ struct CommandPalette: View {
 
     private func run(_ target: QuickAction.Target) {
         guard !browser.accessLocked, browser.sheet == .palette else { return }
+        if case .search = target, browser.isPlayer { confirmingSearch = true; return }
         if case .suggestion(let text) = target { query = text; selection = nil; return }
         if case .sheet(let sheet) = target {
             if sheet == .bookmark && (!history.recognized || !player) { return }
