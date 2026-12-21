@@ -19,8 +19,8 @@
 
 <p align="center">
   <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.0.0/Velvet-1.0.0-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.0.0 for Apple silicon (unnotarized DMG)"></a><br>
-  <strong>Unnotarized DMG</strong> · Apple silicon · macOS 14+<br>
-  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.0.0">Version 1.0.0 and checksum</a> · <a href="#build-and-run">Build from source</a>
+  <strong>Unnotarized</strong> · Apple&nbsp;silicon · macOS&nbsp;14+<br>
+  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.0.0">v1.0.0 and checksum</a> · <a href="#build-and-run">Build from source</a>
 </p>
 
 ![Velvet Home showing the New & Popular catalogue, native sidebar and search controls](docs/images/home.png)
