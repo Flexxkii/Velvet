@@ -60,6 +60,122 @@ struct CatalogueChromeTests {
         return try #require(value as? Bool)
     }
 
+    private func catalogueWithPreview() async throws -> WKWebView {
+        let view = try await fixture(Catalogue.home.url.absoluteString)
+        _ = try await view.evaluateJavaScript("""
+            window.initialLength = history.length;
+            window.pushes = 0;
+            const push = history.pushState.bind(history);
+            history.pushState = (...args) => { ++window.pushes; return push(...args); };
+            document.getElementById('links').innerHTML = '<a href="/latest">New</a>';
+            document.querySelector('main').innerHTML = '<div class="billboard"><video></video><a href="/title/10">Details</a></div>';
+            Object.defineProperties(document.querySelector('video'), {
+                videoWidth: {value: 1920}, videoHeight: {value: 1080},
+                paused: {value: false}, readyState: {value: 3}
+            });
+            true
+            """, in: nil, contentWorld: .defaultClient)
+        return view
+    }
+
+    private func openPlayer(_ view: WKWebView, source: String = Catalogue.home.url.absoluteString,
+                            destination: String = "https://www.netflix.com/watch/42") async throws -> String {
+        let value = try await view.callAsyncJavaScript(CatalogueChrome.openPlayer,
+            arguments: ["source": source, "destination": destination], in: nil, contentWorld: .defaultClient)
+        return try #require(value as? String)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func playerHandoffAddsOneHistoryEntry() async throws {
+        let view = try await catalogueWithPreview()
+        _ = try await view.evaluateJavaScript("""
+            window.addEventListener('popstate', () => {
+                if (location.pathname === '/watch/42')
+                    document.querySelector('main').innerHTML = '<div class="watch-video"><video></video></div>';
+            });
+            """, in: nil, contentWorld: .page)
+        #expect(try await openPlayer(view) == "player")
+        let moved = try await view.evaluateJavaScript("""
+            location.href === 'https://www.netflix.com/watch/42' && window.pushes === 1
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(moved as? Bool == true)
+
+        // A history change alone cannot prove that Netflix left the player.
+        _ = try await view.evaluateJavaScript("""
+            history.replaceState(null, '', '/browse');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+            """, in: nil, contentWorld: .defaultClient)
+        func needsReload() async throws -> Bool {
+            let value = try await view.callAsyncJavaScript(CatalogueChrome.playerStillVisible,
+                arguments: ["source": "https://www.netflix.com/watch/42", "destination": Catalogue.home.url.absoluteString],
+                in: nil, contentWorld: .defaultClient)
+            return try #require(value as? Bool)
+        }
+        #expect(try await needsReload())
+        _ = try await view.evaluateJavaScript("document.querySelector('main').setAttribute('role','dialog')")
+        #expect(try await !needsReload())
+        _ = try await view.evaluateJavaScript("document.querySelector('main').replaceChildren(); document.querySelector('main').removeAttribute('role')")
+        #expect(try await !needsReload())
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func ignoredPlayerNavigationNeverReportsTheOutgoingPreview() async throws {
+        let view = try await catalogueWithPreview()
+        // Even a mounted player shell is insufficient while the old video remains visible.
+        _ = try await view.evaluateJavaScript("document.querySelector('main').className = 'watch-video'",
+                                               in: nil, contentWorld: .defaultClient)
+        #expect(try await openPlayer(view) == "reload")
+        let route = try await view.evaluateJavaScript("location.pathname", in: nil, contentWorld: .defaultClient)
+        #expect(route as? String == "/watch/42")
+        let data = try await view.evaluateJavaScript(PlayerReadout.script(includeDiagnostics: false, includeSession: true),
+                                                     in: nil, contentWorld: .defaultClient)
+        let sample = try #require(data as? [String: String])
+        #expect(sample.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anExistingPlayerShellAndLatePreviewCannotConfirmPlayback() async throws {
+        let view = try await catalogueWithPreview()
+        _ = try await view.evaluateJavaScript("""
+            const main = document.querySelector('main');
+            main.className = 'watch-video';
+            main.querySelector('video').remove();
+            window.addEventListener('popstate', () => main.append(document.createElement('video')));
+            true
+            """, in: nil, contentWorld: .page)
+        #expect(try await openPlayer(view) == "reload")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func playerHandoffHonorsNavigationAwayAndNewPrompts() async throws {
+        for gated in [true, false] {
+            let view = try await catalogueWithPreview()
+            let action = gated ? "document.querySelector('main').setAttribute('role','dialog')" :
+                "history.replaceState(null, '', '/browse')"
+            _ = try await view.evaluateJavaScript("window.addEventListener('popstate', () => { \(action) });",
+                                                   in: nil, contentWorld: .page)
+            let result = try await openPlayer(view)
+            #expect(result == (gated ? "gated" : "departed"))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func playerHandoffRejectsStaleSourcesUnsafeDestinationsAndProfileGates() async throws {
+        let view = try await catalogueWithPreview()
+        #expect(try await openPlayer(view, source: Catalogue.films.url.absoluteString) == "unavailable")
+        for url in ["https://other.example/watch/42", "https://www.netflix.com/title/42",
+                    "https://www.netflix.com/watch/42?next=1", "https://www.netflix.com/watch/abc"] {
+            #expect(try await openPlayer(view, destination: url) == "unavailable")
+        }
+        _ = try await view.evaluateJavaScript("document.querySelector('main').className = 'profiles-gate-container'",
+                                               in: nil, contentWorld: .defaultClient)
+        #expect(try await openPlayer(view) == "unavailable")
+        let unchanged = try await view.evaluateJavaScript("""
+            location.pathname === '/browse' && history.length === window.initialLength && window.pushes === 0
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(unchanged as? Bool == true)
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func followsNetflixNavigationAndRestoresChrome(legacy: Bool) async throws {
         let view = try await fixture(Catalogue.home.url.absoluteString)

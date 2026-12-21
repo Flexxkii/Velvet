@@ -13,7 +13,10 @@ package enum PlayerReadout {
             }
             return true;
         }
-        const candidates = [...document.querySelectorAll('video')].filter(v => v instanceof HTMLVideoElement && visible(v));
+        const route = window.velvetWatchRoute?.destination === location.href ? window.velvetWatchRoute : null;
+        if (route && !route.mounted()) return {};
+        const candidates = [...document.querySelectorAll('video')].filter(v =>
+            v instanceof HTMLVideoElement && !route?.previews.has(v) && visible(v));
         const video = candidates.find(v => v.videoWidth && v.videoHeight);
         const pending = !video && candidates.find(v => !v.paused || v.networkState === HTMLMediaElement.NETWORK_LOADING);
         const skipButton = forward => document.querySelector(forward
