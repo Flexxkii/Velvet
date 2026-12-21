@@ -10,7 +10,6 @@ struct VelvetApp: App {
     @StateObject private var menuBar = MenuBarController()
     @StateObject private var browser = Browser()
     @StateObject private var lock = AppLock()
-    @AppStorage("lockMinutes") private var lockMinutes = 15
     @StateObject private var controls = WindowControls()
     @AppStorage("appearance") private var appearance = Appearance.dark
 
@@ -26,7 +25,7 @@ struct VelvetApp: App {
                 } else {
                     CinemaWindow(browser: browser, controls: controls, timer: timer, recent: actions.history,
                                  menuBar: menuBar, session: actions.session)
-                        .task(id: lock.enabled ? lockMinutes : 0) {
+                        .task(id: lock.enabled ? lock.idleMinutes : 0) {
                             await lock.observeIdle(session: actions.session, browser: browser, lock: lockWindow)
                         }
                 }

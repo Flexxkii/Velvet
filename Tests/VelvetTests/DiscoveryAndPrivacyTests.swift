@@ -13,17 +13,38 @@ struct DiscoveryAndPrivacyTests {
         let suite = "Gate-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let declined = AppLock(defaults: defaults) { _ in false }
+        let declined = AppLock(defaults: defaults, domain: suite) { _ in false }
         await declined.setEnabled(true)
         #expect(!declined.enabled && declined.failed && !defaults.bool(forKey: AppLock.key))
-        let accepted = AppLock(defaults: defaults) { _ in true }
+        let accepted = AppLock(defaults: defaults, domain: suite) { _ in true }
         await accepted.setEnabled(true)
         #expect(accepted.enabled && !accepted.failed && defaults.bool(forKey: AppLock.key))
-        let restarted = AppLock(defaults: defaults) { _ in false }
+        let restarted = AppLock(defaults: defaults, domain: suite) { _ in false }
         await restarted.setEnabled(false)
         #expect(restarted.enabled && restarted.failed && defaults.bool(forKey: AppLock.key))
         await accepted.setEnabled(false)
         #expect(!defaults.bool(forKey: AppLock.key))
+    }
+
+    @Test func temporaryPreferencesCannotDisableSavedAppLock() throws {
+        let suite = "Gate-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AppLock.key)
+        defaults.set(5, forKey: "lockMinutes")
+        defaults.setVolatileDomain([AppLock.key: false, "lockMinutes": 0], forName: UserDefaults.argumentDomain)
+
+        #expect(!defaults.bool(forKey: AppLock.key))
+        #expect(defaults.integer(forKey: "lockMinutes") == 0)
+        #expect(AppLock.isRequired(defaults: defaults, domain: suite))
+        let lock = AppLock(defaults: defaults, domain: suite)
+        #expect(lock.enabled && lock.idleMinutes == 5)
+        lock.idleMinutes = 1
+        #expect(AppLock(defaults: defaults, domain: suite).idleMinutes == 1)
+        lock.idleMinutes = 0
+        #expect(AppLock(defaults: defaults, domain: suite).idleMinutes == 0)
+        defaults.set(-1, forKey: "lockMinutes")
+        #expect(AppLock(defaults: defaults, domain: suite).idleMinutes == 15)
     }
 
     @Test func idleOnlyLocksAfterTheConfiguredDelay() {

@@ -72,11 +72,10 @@ struct HomeSettings: View {
 struct TitleArt: View {
     let url: URL?
     var symbol = "play.rectangle"
+    var maxPixelSize = 512
     var body: some View {
         Rectangle().fill(.clear).overlay {
-            AsyncImage(url: RecentTitle.imageURL(url?.absoluteString)) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
+            PosterImage(url: url, maxPixelSize: maxPixelSize) {
                 ZStack {
                     LinearGradient(colors: [.indigo.opacity(0.65), .black.opacity(0.85)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -161,7 +160,7 @@ struct HomeDashboard: View {
         ZStack(alignment: .leading) {
             Color.black
             GeometryReader { geo in
-                TitleArt(url: title.artwork)
+                TitleArt(url: title.artwork, maxPixelSize: 2048)
                     .frame(width: max(geo.size.width * 0.72, geo.size.height * 1.65))
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
                                                  .init(color: .black, location: 0.52)],

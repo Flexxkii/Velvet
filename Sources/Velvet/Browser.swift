@@ -69,7 +69,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     private var returnSection: LibrarySection?
     var previewRequest: PreviewRequest?
     var cataloguePlayback: CataloguePlayback?
-    @Published private(set) var accessLocked = UserDefaults.standard.bool(forKey: AppLock.key)
+    @Published private(set) var accessLocked = AppLock.isRequired()
 
     func lockContent() {
         accessLocked = true

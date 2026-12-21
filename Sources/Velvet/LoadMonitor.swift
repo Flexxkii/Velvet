@@ -253,9 +253,7 @@ struct LoadingOverlay: View {
         let title = loadingTitle
         return VStack(spacing: 16) {
             if let url = RecentTitle.imageURL(title?.artwork?.absoluteString) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
+                PosterImage(url: url) {
                     Image(systemName: "play.rectangle").font(.largeTitle).foregroundStyle(.secondary)
                 }
                 .frame(width: 256, height: 144)

@@ -83,9 +83,10 @@ struct NowPlayingTests {
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
         let png = try #require(NSBitmapImageRep(cgImage: poster).representation(using: .png, properties: [:]))
+        #expect(ArtworkLoader.thumbnail(png + Data(count: 2 * 1024 * 1024)) == nil)
         let player = NowPlaying(output: output, defaults: defaults) { url in
             #expect(url == valid)
-            return NowPlayingArtwork.thumbnail(png)
+            return ArtworkLoader.thumbnail(png)
         }
         func report(_ image: URL?) {
             player.update(title: "Sea · Chapter 1 · High Tide", position: 12, duration: 240,
@@ -114,10 +115,25 @@ struct NowPlayingTests {
         #expect(output.info[MPMediaItemPropertyArtist] == nil && output.info[MPMediaItemPropertyAlbumTitle] == nil)
     }
 
-    @Test func posterSessionIsEphemeralAndClearingRejectsPendingArtwork() async throws {
-        let config = NowPlayingArtwork.configuration()
+    @Test func artworkSessionIsEphemeralAndRejectsRedirects() async throws {
+        let session = ArtworkLoader.makeSession()
+        defer { session.invalidateAndCancel() }
+        let config = session.configuration
         #expect(config.urlCache == nil && config.urlCredentialStorage == nil)
         #expect(!config.httpShouldSetCookies && config.httpCookieStorage == nil)
+        let delegate = try #require(session.delegate as? PosterRequest)
+        let url = try #require(URL(string: "https://art.nflximg.net/poster.png"))
+        let other = try #require(URL(string: "https://example.org/poster.png"))
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil,
+                                                    headerFields: ["Location": other.absoluteString]))
+        let task = session.dataTask(with: url)
+        defer { task.cancel() }
+        let request = await delegate.urlSession(session, task: task, willPerformHTTPRedirection: response,
+                                                newRequest: URLRequest(url: other))
+        #expect(request == nil)
+    }
+
+    @Test func clearingRejectsPendingArtwork() async throws {
         let output = Output()
         let player = NowPlaying(output: output) { _ in
             Issue.record("A cancelled artwork request reached the loader")
