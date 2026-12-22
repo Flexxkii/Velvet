@@ -1,5 +1,40 @@
 # Velvet playback tests
 
+## 4K on an external display
+
+**Velvet 1.2.0 kept a 3840 × 2160 Dolby Vision stream when Mini Player moved between the MacBook and an external 4K monitor over HDMI.** Netflix started at 1080p and reached 4K after 18.8 seconds of playback. That was the only resolution change Velvet recorded. The stream stayed at 4K when Cinema Mode filled the external display again.
+
+### Test setup
+
+On 22 December 2026, an M5 Pro MacBook running macOS 27.3.1 played [Our Planet II, Chapter 1](https://www.netflix.com/watch/81236554). An AOC AGON PRO AG326UD was connected directly to the Mac’s HDMI port as an extended display at 3840 × 2160 and 165 Hz. The MacBook stayed open. HDR was enabled in macOS, and the monitor used its DisplayHDR preset.
+
+To repeat the test, choose the external monitor under **Settings → Interface → Preferred display** in Velvet. Open [Netflix’s diagnostics and Playback Information](docs/guide.md#checking-stream-quality), let the stream reach 4K, then move Mini Player between screens and return to Cinema Mode. Check the playing resolution and video codec after each move.
+
+### Velvet 1.2.0 (build 13)
+
+The tested app matched the one in the [published 1.2.0 disk image](https://github.com/Flexxkii/Velvet/releases/tag/v1.2.0). Netflix reported Dolby Vision (`dvhe.05.01`) at 23.976 fps at every checkpoint. Frame counts are cumulative.
+
+| Screen and mode | Stream | Video (kbps) | Frames | Dropped |
+| --- | --- | ---: | ---: | ---: |
+| Startup | 1920 × 1080 | 860 | 139 | 0 |
+| AOC, Cinema Mode | 3840 × 2160 | 1,645 | 466 | 2 |
+| AOC, Cinema Mode | 3840 × 2160 | 7,460 | 690 | 2 |
+| AOC, Mini Player | 3840 × 2160 | 7,460 | 929 | 2 |
+| Built-in display, Mini Player | 3840 × 2160 | 7,460 | 1,074 | 2 |
+| AOC, Mini Player | 3840 × 2160 | 7,460 | 1,170 | 2 |
+| AOC, Cinema Mode | 3840 × 2160 | 7,460 | 1,360 | 3 |
+| AOC, Cinema Mode | 3840 × 2160 | 7,460 | 1,650 | 3 |
+
+At the one-minute check, Velvet reported zero rebuffers and Dolby Vision for all 56.7 seconds with a codec reading. Another 4.2 seconds lacked codec evidence. Netflix reported zero corrupted frames at every 4K checkpoint.
+
+### Longer HDMI test on a development build
+
+A separate local build labelled 1.1.1 (12) reached **17.68 Mbps** in 4K Dolby Vision. It differed from the published 1.1.1 build. The player had 132.9 seconds of video buffered at the first external Cinema Mode check. It was still playing 4K at the same bitrate 138.9 seconds later, beyond that initial buffer. Velvet recorded zero rebuffers across the run.
+
+### What the measurements show
+
+These readings describe the stream Netflix delivered. [Apple documents](https://support.apple.com/en-gb/102205) that macOS converts Dolby Vision to HDR10 for external HDR10 displays such as the [AG326UD](https://www.aoc.com/api/asset/pi34959?ext=pdf&name=AG326UD_English#page=14). The test did not measure the HDMI signal, negotiated HDCP version, panel brightness or tone mapping. USB-C, docks and other monitors remain untested.
+
 ## Velvet 1.0.0
 
 For the downloadable, unnotarized Apple silicon DMG, use the checksum on the [GitHub release](https://github.com/Flexxkii/Velvet/releases/tag/v1.0.0). The checksums below identify the earlier local test archives, which predate the new installer layout.
