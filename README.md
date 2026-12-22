@@ -33,7 +33,7 @@ Choose **Return to Player** to switch back to the fullscreen video or **Exit Ful
 
 ## Installation
 
-The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.0/Velvet-1.2.0-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** macOS may block Velvet on first launch. Review [Apple’s guidance](https://support.apple.com/en-us/102445) or [build it locally](#build-and-run).
+The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.0/Velvet-1.2.0-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** macOS may [block Velvet on first launch](#if-macos-blocks-velvet). You can also [build it locally](#build-and-run).
 
 1. Open the DMG and drag **Velvet** onto **Applications**.
 2. Eject the disk image and open Velvet from Applications.
@@ -45,6 +45,19 @@ The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.0/Velve
 <p align="center"><img src="docs/images/installer.png" width="600" alt="Velvet disk image with a sunset over a lake and arrows from the app to the Applications folder"></p>
 
 </details>
+
+### If macOS blocks Velvet
+
+> [!WARNING]
+> Only proceed if you trust the download and the DMG’s SHA-256 checksum matches the one on the [official release page](https://github.com/Flexxkii/Velvet/releases). **Stop if macOS says Velvet is damaged or will harm your Mac.** The Terminal command below removes the quarantine flag from this copy of Velvet and can bypass Gatekeeper’s first-launch check.
+
+If macOS can’t verify Velvet, first try [Apple’s **Open Anyway** option](https://support.apple.com/en-us/102445) in **System Settings → Privacy & Security**.
+
+If that option is unavailable, run this command in Terminal after copying Velvet to Applications, then open Velvet again.
+
+```sh
+xattr -d com.apple.quarantine /Applications/Velvet.app
+```
 
 ### Updating
 
