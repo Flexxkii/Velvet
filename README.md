@@ -82,7 +82,9 @@ Press <kbd>⌘/</kbd> to show keyboard shortcuts. The [user guide](docs/guide.md
 
 ### Can it play in 4K?
 
-In the [1.0 playback test](PLAYBACK.md#packaged-release), Netflix delivered **3840 × 2160 Dolby Vision** in the main window, on Home, in Mini Player and in Cinema Mode on the test Mac. Quality varies with your plan, title, connection and display. [Check your own stream](docs/guide.md#checking-stream-quality) to see what Netflix is delivering.
+Yes. In the [Velvet 1.2.0 HDMI test](PLAYBACK.md#4k-on-an-external-display), Netflix delivered a **3840 × 2160 Dolby Vision** stream. It stayed in 4K as Mini Player moved from an AOC AG326UD to the MacBook’s built-in display and back, and when Cinema Mode filled the external screen.
+
+The [earlier built-in display test](PLAYBACK.md#packaged-release) also confirmed 4K in the main window and on Home. Quality depends on your plan, title, connection and display. [Check your own stream](docs/guide.md#checking-stream-quality) with <kbd>⌘I</kbd>.
 
 <details>
 <summary>See the welcome panel and playback measurements</summary>
@@ -92,7 +94,7 @@ In the [1.0 playback test](PLAYBACK.md#packaged-release), Netflix delivered **38
   &nbsp;<img src="docs/images/playback.png" width="53%" alt="Playback Information showing the measured 3840 × 2160 Dolby Vision stream at 17.68 Mbps">
 </p>
 
-<p align="center"><sub>Native SwiftUI previews. Playback Information uses readings from the <a href="PLAYBACK.md#packaged-release">Cinema Mode test</a>.</sub></p>
+<p align="center"><sub>Native SwiftUI previews. Playback Information uses readings from the <a href="PLAYBACK.md#packaged-release">Velvet 1.0 Cinema Mode test</a>.</sub></p>
 
 </details>
 
