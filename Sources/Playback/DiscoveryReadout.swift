@@ -1,8 +1,10 @@
 /// Read the rendered catalogue in the isolated client world. No player APIs,
 /// hidden state, account data, signed image URLs or navigation parameters.
 package enum DiscoveryReadout {
-    static let common = #"""
-        const allowed = location.origin === 'https://www.netflix.com' &&
+    // Quick Add also installs these helpers at document start. Check the
+    // current route at use time because Netflix navigates within a document.
+    package static let playbackControls = #"""
+        const catalogue = () => location.origin === 'https://www.netflix.com' &&
             /^\/(browse|latest|search|title)(\/|$)/.test(location.pathname);
         const shown = el => {
             if (!el?.isConnected || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible') return false;
@@ -14,6 +16,45 @@ package enum DiscoveryReadout {
         const text = node => shown(node) ? clean(node.innerText || node.textContent) : '';
         const label = node => clean(node?.getAttribute('aria-label')) || text(node);
         const first = (root, selector) => [...root.querySelectorAll(selector)].find(shown);
+        const enabled = el => !el.closest(':disabled,[disabled],[aria-disabled=true i],[inert]');
+        const gated = () => first(document, '.profiles-gate-container,[data-uia*="profile-gate"],[data-uia="profiles-gate"],input[type=password],input[type=email],input[autocomplete=username],input[autocomplete=one-time-code]');
+        const controls = 'button,[role="button"],a[href]';
+        const episodeSelector = '.episode-item,.titleCard--container,[data-uia="episode-item"],[data-uia="episode-card"],[data-uia^="episode-item-"],[data-uia="episode"],[class*="episode-item"]';
+        const promotion = node => node.closest('[class*="trailers" i],[data-uia*="trailer" i]') ||
+            [label(node), text(node), node.title].some(t=>/\b(?:trailers?|teasers?|previews?|recaps?|clips?)\b/i.test(t || ''));
+        const pathOf = a => {
+            if (!a || a.origin !== location.origin || a.username || a.password || !shown(a)) return '';
+            if (/^\/watch\/\d{1,16}$/.test(a.pathname)) {
+                if (promotion(a) || [...a.querySelectorAll('button,[role=button]')].some(n=>shown(n) && promotion(n))) return '';
+                return a.pathname;
+            }
+            if (/^\/title\/\d{1,16}$/.test(a.pathname)) return a.pathname;
+            const ids = new URL(a.href).searchParams.getAll('jbv');
+            return /^\/(browse|latest|search)(\/|$)/.test(a.pathname) && ids.length === 1 &&
+                /^\d{1,16}$/.test(ids[0]) ? '/title/'+ids[0] : '';
+        };
+        const usable = n => {
+            if (!shown(n) || !enabled(n)) return false;
+            const link = n.closest('a[href]');
+            return !link || pathOf(link).startsWith('/watch/');
+        };
+        // A nested button and its enclosing link represent the same action.
+        // Different watch paths or unrelated buttons cannot confirm a choice.
+        const uniqueTarget = candidates => {
+            const targets = new Map();
+            for (const n of candidates) {
+                const target = n.closest('a[href]') || n;
+                if (!usable(n) || !usable(target) || promotion(n) || promotion(target)) continue;
+                targets.set(pathOf(target) || target, target);
+                if (targets.size > 1) return null;
+            }
+            return targets.values().next().value || null;
+        };
+        """#
+
+    static let common = #"""
+        \#(playbackControls)
+        const allowed = catalogue();
         const image = node => {
             if (!node || !shown(node)) return '';
             const url = node.currentSrc || node.src || '';
@@ -23,19 +64,6 @@ package enum DiscoveryReadout {
         const artwork = root => [...root.querySelectorAll('img')].filter(shown)
             .filter(img=>img.getBoundingClientRect().width >= 75 && !/logo|maturity|badge/i.test(img.alt || ''))
             .sort((a,b)=>b.getBoundingClientRect().width-a.getBoundingClientRect().width).map(image).find(Boolean) || '';
-        const pathOf = a => {
-            if (!a || a.origin !== location.origin || a.username || a.password || !shown(a)) return '';
-            if (/^\/(watch|title)\/\d{1,16}$/.test(a.pathname)) return a.pathname;
-            const id = new URL(a.href).searchParams.get('jbv');
-            return /^\/(browse|latest|search)(\/|$)/.test(a.pathname) && /^\d{1,16}$/.test(id || '') ? '/title/'+id : '';
-        };
-        const enabled = el => !el.closest(':disabled,[disabled],[aria-disabled=true],[inert]');
-        const safeLink = el => {
-            const a = el.closest('a[href]');
-            return !a || pathOf(a).startsWith('/watch/');
-        };
-        const gated = () => first(document, '.profiles-gate-container,[data-uia*="profile-gate"],[data-uia="profiles-gate"],input[type=password],input[type=email],input[autocomplete=username],input[autocomplete=one-time-code]');
-        const controls = 'button,[role="button"],a[href]';
         const searchMetadata = (scope, exclude) => {
             const labels = selector => [...scope.querySelectorAll(selector)]
                 .filter(n => shown(n) && (!exclude || !n.closest(exclude)) &&
@@ -109,14 +137,12 @@ package enum DiscoveryReadout {
         if (!root || previews.length > 1 || dialogs.some(d=>!d.contains(root) && !root.contains(d)) ||
             first(root,'input,form,[role=alertdialog]')) return;
         const elements = (sel, scope=root) => [...scope.querySelectorAll(sel)].filter(shown);
-        const usable = n => shown(n) && enabled(n) && safeLink(n);
         const button = regex => elements(controls).find(n=>usable(n) && regex.test(label(n)));
         if (action === 'close') {
             const close = first(root,'[data-uia="previewModal-closebtn"],[data-uia="previewModal-closebtn-button"]') || button(/^(close|dismiss|back)$/i);
             if (usable(close)) close.click();
             return;
         }
-        const episodeSelector = '.episode-item,.titleCard--container,[data-uia="episode-item"],[data-uia="episode-card"],[data-uia^="episode-item-"],[data-uia="episode"],[class*="episode-item"]';
         const seriesLabel = /^(season|series|part|volume|book|chapter|collection)\s+\d+\b/i;
         const picker = first(root, 'select,[role=combobox],.episodeSelector button[aria-haspopup],button[aria-haspopup=listbox]')
             || elements('button,[role=button]').find(n=>seriesLabel.test(label(n)) || seriesLabel.test(text(n)));
@@ -152,19 +178,24 @@ package enum DiscoveryReadout {
             const target = n.closest('a[href]') || n;
             if (!usable(n) || !usable(target) || target.closest(episodeSelector) || target.closest(related)) continue;
             const descriptions = [label(n),text(n),label(target),text(target)];
-            if (descriptions.some(t=>/trailer|teaser|preview|recap|clip/i.test(t))) continue;
             const explicit = descriptions.some(t=>/^(play|resume|continue watching)$/i.test(t));
             const mainLink = target.matches('.playLink,[data-uia="play-button"],[data-uia="previewModal-playButton"]') ||
                 target.closest('.previewModal--player_container,.previewModal--player,[data-uia="play-button-container"]');
             if (explicit || (mainLink && pathOf(target).startsWith('/watch/'))) primary.add(target);
         }
-        const play = primary.size === 1 ? [...primary][0] : null;
+        const play = uniqueTarget(primary);
         if (action === 'play') {
             if (!play) return;
             play.click();
             return 'selected';
         }
         const get = (scope,sel) => text(first(scope,sel));
+        const episodeControl = row => {
+            const candidates = [...row.querySelectorAll(controls)];
+            if (row.matches(controls)) candidates.push(row);
+            if (!candidates.length) return uniqueTarget([first(row,'.titleCard-imageWrapper,.episode-thumbnail') || row]);
+            return uniqueTarget(candidates.filter(n=>pathOf(n).startsWith('/watch/') || /^(play|resume)\b/i.test(label(n))));
+        };
         const getEpisode = (row,i) => {
             const lines = (row.innerText || '').split('\n').map(clean).filter(Boolean);
             const number = get(row,'.episode-item-number,.titleCard--number,[data-uia=episode-number]') ||
@@ -174,24 +205,22 @@ package enum DiscoveryReadout {
                 lines.find(t=>t !== number && t !== length && !/^(play|resume)$/i.test(t)) || '';
             const summary = get(row,'.titleCard-synopsis,.episode-synopsis,[data-uia=episode-synopsis],p') ||
                 lines.find(t=>t !== title && t.length>30) || '';
-            const path = [row,...elements('a[href]',row)].filter(usable).map(pathOf).find(p=>p.startsWith('/watch/')) || '';
+            const control = episodeControl(row);
+            const path = pathOf(control);
             const bar = first(row,'progress,[role=progressbar]');
             const max = Number(bar?.getAttribute('aria-valuemax') || bar?.max || 100);
             const raw = Number(bar?.getAttribute('aria-valuenow') ?? bar?.value);
             const progress = bar && raw >= 0 && raw <= max && max > 0 ? raw/max : null;
             return {number:number.slice(0,12),title:title.slice(0,180),summary:summary.slice(0,450),
-                    path,artwork:artwork(row),length,progress};
+                    path,available:!!control,artwork:artwork(row),length,progress};
         };
         const episodes = rows.slice(0,150).map(getEpisode);
         if (action === 'episode') {
             if (season !== current || !selection) return;
             const matches = episodes.map((e,i)=>({e,i})).filter(({e})=>e.number === number && e.title === selection);
             if (matches.length !== 1) return;
-            const row = rows[matches[0].i];
-            const candidates = elements(controls,row);
-            const control = candidates.find(n=>usable(n) && (/^(play|resume)\b/i.test(label(n)) || pathOf(n).startsWith('/watch/'))) ||
-                (candidates.length ? null : first(row,'.titleCard-imageWrapper,.episode-thumbnail') || row);
-            if (!usable(control)) return;
+            const control = episodeControl(rows[matches[0].i]);
+            if (!control) return;
             control.click();
             return 'selected';
         }

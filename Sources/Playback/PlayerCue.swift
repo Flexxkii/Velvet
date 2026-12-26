@@ -5,7 +5,7 @@ package enum PlayerCue: String, CaseIterable {
     // "Next episode" button is present throughout playback and is excluded.
     package static let detect = #"""
         function usable(button) {
-            if (!visible(button) || button.closest(':disabled,[disabled],[aria-disabled="true"],[inert]')) return false;
+            if (!visible(button) || playerDisabled(button)) return false;
             const rect = button.getBoundingClientRect();
             return button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2));
         }
@@ -40,7 +40,8 @@ package enum PlayerCue: String, CaseIterable {
         \#(PlayerReadout.player)
         \#(detect)
         const cue = playerCue();
-        if (location.pathname !== expectedPath || !cue || cue.kind !== kind || (!video.ended && video.readyState < 3)) return false;
+        if (!currentPlayer(expectedPath) || !cue || cue.kind !== kind || (!video.ended && video.readyState < 3)) return false;
+        document.velvetSceneSeek?.abort();
         cue.button.click();
         return true;
         """#
@@ -48,9 +49,10 @@ package enum PlayerCue: String, CaseIterable {
     package static let watchCredits = #"""
         \#(PlayerReadout.player)
         \#(detect)
-        if (location.pathname !== expectedPath) return false;
+        if (!currentPlayer(expectedPath)) return false;
         const credits = creditsButton();
         if (!credits) return false;
+        document.velvetSceneSeek?.abort();
         credits.click();
         return true;
         """#

@@ -63,11 +63,16 @@ struct QualityDiagnostics: Equatable {
         let detail: String
     }
 
+    enum Interval {
+        case continuous, seek, replacement, gap
+    }
+
     private struct Poll: Equatable {
         let mode: QualityWindow
         let quality: String
         let playing: Bool
         let seeking: Bool
+        let lastVideoGeneration: UInt64?
         let seekSequence: UInt64?
         let position: Double?
         let rate: Double
@@ -75,11 +80,14 @@ struct QualityDiagnostics: Equatable {
         let uhd: Bool?
         let dolbyVision: Bool?
 
-        init(_ reading: Reading, window: QualityWindow, playing: Bool) {
+        init(_ reading: Reading, window: QualityWindow, playing: Bool, previous: Poll?) {
             mode = window
             quality = reading.overlayQuality ?? "Unavailable"
             self.playing = playing
             seeking = reading.seeking
+            // Netflix may remove the old element one poll before mounting
+            // the next. Keep only its generation across that missing sample.
+            lastVideoGeneration = reading.videoGeneration ?? previous?.lastVideoGeneration
             seekSequence = reading.seekSequence
             position = reading.position
             rate = reading.rate ?? 1
@@ -88,17 +96,22 @@ struct QualityDiagnostics: Equatable {
             dolbyVision = reading.knownCodec == nil ? nil : reading.stats?.isDolbyVision
         }
 
-        func seek(since previous: Poll, seconds: TimeInterval) -> Bool {
-            if seeking || previous.seeking { return true }
-            if let seekSequence, let initial = previous.seekSequence, seekSequence > initial { return true }
-            guard previous.playing, playing, let start = previous.position, let position else { return false }
+        func classify(since previous: Poll, seconds: TimeInterval?) -> Interval {
+            if let lastVideoGeneration, let initial = previous.lastVideoGeneration, lastVideoGeneration != initial {
+                return .replacement
+            }
+            if let seekSequence, let initial = previous.seekSequence, seekSequence < initial { return .replacement }
+            guard let seconds, seconds > 0, seconds <= 2.5 else { return .gap }
+            if seeking || previous.seeking { return .seek }
+            if let seekSequence, let initial = previous.seekSequence, seekSequence > initial { return .seek }
+            guard previous.playing, playing, let start = previous.position, let position else { return .continuous }
             let maximum = seconds * max(previous.rate, rate) + 2
-            return position < start - 1 || position - start > maximum
+            return position < start - 1 || position - start > maximum ? .seek : .continuous
         }
     }
 
     private var previous: Poll?
-    private var frameBaseline: FrameCounts?
+    private var pendingFrames: FrameCounts?
     private var lastResolution: String?
     private var lastBitrate: Int?
     private var sequence = 0
@@ -109,22 +122,25 @@ struct QualityDiagnostics: Equatable {
     var fourKSeconds: TimeInterval? { fourK.measured > 0 ? fourK.confirmed : nil }
     var dolbySeconds: TimeInterval? { dolby.measured > 0 ? dolby.confirmed : nil }
     private(set) var bitrateChanges = 0
+    private(set) var resolutionChanges = 0
     private(set) var changes: [Event] = []
     private(set) var transitions: [Event] = []
 
     /// Require both ends of a short interval to confirm a format. This
     /// leaves unknown time uncounted when the diagnostics overlay closes.
     mutating func observe(_ reading: Reading, window: QualityWindow, playing: Bool,
-                          interval: TimeInterval?) -> (drops: Int?, seek: Bool) {
-        let poll = Poll(reading, window: window, playing: playing)
-        let frameStart = frameBaseline
-        // Netflix can update the dropped count between total-frame updates.
-        // Keep a comparable baseline until both counters advance together.
-        var nextBaseline = poll.frames
-        defer { previous = poll; frameBaseline = nextBaseline }
+                          interval seconds: TimeInterval?) -> (drops: Int?, interval: Interval) {
+        let poll = Poll(reading, window: window, playing: playing, previous: previous)
+        let interval = previous.map { poll.classify(since: $0, seconds: seconds) } ?? .gap
+        defer { previous = poll }
+        if interval == .replacement {
+            lastResolution = nil
+            lastBitrate = nil
+        }
         if playing {
             if let resolution = reading.resolution {
                 if let lastResolution, resolution != lastResolution {
+                    resolutionChanges += 1
                     change("Resolution", "\(lastResolution) → \(resolution)")
                 }
                 lastResolution = resolution
@@ -137,29 +153,12 @@ struct QualityDiagnostics: Equatable {
                 lastBitrate = kbps
             }
         }
-        guard let previous else { return (nil, false) }
-        let seek = interval.map { poll.seek(since: previous, seconds: $0) } ?? false
-        let active = poll.playing && previous.playing
-        var drops: Int?
-        let counterReset = (poll.seekSequence ?? 0) < (previous.seekSequence ?? 0)
-        if let interval, interval > 0, !counterReset {
-            if active && !seek {
-                fourK.add(interval, from: previous.uhd, to: poll.uhd)
-                dolby.add(interval, from: previous.dolbyVision, to: poll.dolbyVision)
-            }
-            if active || seek, let before = frameStart, let after = poll.frames,
-               before.source == after.source, after.total >= before.total {
-                let frames = after.total - before.total
-                let delta = after.dropped - before.dropped
-                if frames == 0 && active && !seek && delta >= 0 {
-                    nextBaseline = before
-                } else if frames > 0 && (0...frames).contains(delta) {
-                    drops = delta
-                    if seek { seekFrames.add(drops: delta, frames: frames) }
-                    else { playbackFrames.add(drops: delta, frames: frames) }
-                }
-            }
+        guard let previous else { return (nil, interval) }
+        if interval == .continuous, poll.playing, previous.playing, let seconds {
+            fourK.add(seconds, from: previous.uhd, to: poll.uhd)
+            dolby.add(seconds, from: previous.dolbyVision, to: poll.dolbyVision)
         }
+        let drops = recordFrames(from: previous, to: poll, interval: interval)
         if previous.mode != poll.mode {
             let frameSummary = drops.map { "\($0.formatted()) dropped frames" } ?? "Frame delta unavailable"
             let detail = "\(previous.quality) → \(poll.quality) · \(frameSummary)"
@@ -167,7 +166,30 @@ struct QualityDiagnostics: Equatable {
             if transitions.count == QualityHistory.capacity { transitions.removeFirst() }
             transitions.append(Event(id: sequence, name: "\(previous.mode.rawValue) → \(poll.mode.rawValue)", detail: detail))
         }
-        return (seek ? nil : drops, seek)
+        return (interval == .seek ? nil : drops, interval)
+    }
+
+    private mutating func recordFrames(from previous: Poll, to poll: Poll, interval: Interval) -> Int? {
+        // A dropped count can advance before the total. Carry that baseline
+        // only through continuous playback, never into a seek or another video.
+        let pending = pendingFrames
+        pendingFrames = nil
+        let playing = interval == .continuous && previous.playing && poll.playing
+        guard playing || (interval == .seek && pending == nil),
+              let latest = previous.frames, let after = poll.frames,
+              latest.source == after.source, after.total >= latest.total, after.dropped >= latest.dropped
+        else { return nil }
+        let before = pending ?? latest
+        let frames = after.total - before.total
+        let drops = after.dropped - before.dropped
+        guard frames > 0 else {
+            if playing && drops > 0 { pendingFrames = before }
+            return nil
+        }
+        guard drops <= frames else { return nil }
+        if playing { playbackFrames.add(drops: drops, frames: frames) }
+        else { seekFrames.add(drops: drops, frames: frames) }
+        return drops
     }
 
     private mutating func change(_ name: String, _ detail: String) {
@@ -176,6 +198,7 @@ struct QualityDiagnostics: Equatable {
         changes.append(Event(id: sequence, name: name, detail: detail))
     }
 
+    static let timeTo4KHelp = "Time to 4K starts at first playback and includes rebuffering. Pauses, seeks, gaps and video replacements are excluded."
     static let durationHelp = "Each percentage divides confirmed seconds by measured seconds for that format. Missing or changing evidence counts as unknown. Pauses, seeks and gaps are excluded."
     static let frameHelp = "The cumulative counter includes startup, seeks and gaps. Playback and seek rows count only comparable intervals from the same source."
 }

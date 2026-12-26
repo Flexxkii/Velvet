@@ -113,6 +113,7 @@ struct TitleDetails: View {
 
     private func episodeList(_ info: PreviewInfo) -> some View {
         let played = info.episodes.compactMap { episodeProgress($0, info) }.filter { $0 >= 0.95 }.count
+        let rowsByID = Dictionary(grouping: info.episodes, by: \.id)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Episodes").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -129,7 +130,7 @@ struct TitleDetails: View {
                     }
                 }
             }
-            ForEach(info.episodes) { ep in
+            ForEach(Array(info.episodes.enumerated()), id: \.offset) { _, ep in
                 Button { run(.episode(ep.id)) } label: {
                     HStack(alignment: .center, spacing: 14) {
                         TitleArt(url: hideSpoilers ? nil : (RecentTitle.imageURL(ep.artwork) ?? request.item.artwork), symbol: "eye.slash")
@@ -150,20 +151,14 @@ struct TitleDetails: View {
                         Image(systemName: "play.circle").font(.title2).foregroundStyle(.secondary)
                     }.padding(.vertical, 3).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Play episode \(ep.number), \(ep.title)")
+                    .disabled(ep.available == false || rowsByID[ep.id]?.count != 1)
                 Divider()
             }
         }.disabled(busy || !valid)
     }
 
     private func episodeProgress(_ episode: PreviewInfo.Episode, _ info: PreviewInfo) -> Double? {
-        let matches = history.titles.filter {
-            $0.id == episode.path || ($0.series == "series/" + request.item.name.lowercased() &&
-                $0.name.hasSuffix(" · " + episode.title) && ($0.seasonInfo?.name == info.season || $0.seasonInfo == nil))
-        }
-        if matches.count == 1, let title = matches.first {
-            return title.completed == true ? 1 : title.point.position / title.point.duration
-        }
-        return episode.progress
+        info.watchedFraction(episode, for: request.item, titles: history.titles)
     }
 
     private func run(_ value: Operation) {
@@ -216,33 +211,38 @@ struct TitleDetails: View {
             } else { message = "Use Show in Netflix to choose another season." }
         case .season(let value):
             choices = []
+            guard let prior = details, prior.season != value else { return }
             details = nil
-            guard await browser.discover(request, action: "season", selection: value) == "changed" else {
+            guard await browser.discover(request, action: "season", selection: value) == "changed", valid else {
                 message = "The season list changed. Reopen this title to refresh it."
                 return
             }
-            try? await Task.sleep(for: .milliseconds(500))
-            await readDetails(season: value)
+            await readDetails(change: (prior, value))
         case .play: await play()
         case .episode(let id):
-            guard let ep = details?.episodes.first(where: { $0.id == id }) else { return }
+            guard let ep = details?.selectedEpisode(id) else { return }
             await play(ep)
         }
     }
 
-    private func readDetails(season: String? = nil) async {
+    private func readDetails(change: (prior: PreviewInfo, season: String)? = nil) async {
         var previous: String?
         for attempt in 0..<36 {
             guard !Task.isCancelled, browser.sheet == .title else { return }
             if valid, let text = await browser.discover(request, action: "read"), valid,
                let result = try? JSONDecoder().decode(PreviewInfo.self, from: Data(text.utf8)),
-               season == nil || result.season == season {
+               change.map({ result.refreshed(after: $0.prior, choosing: $0.season) }) ?? true {
+                if change != nil && previous != text {
+                    previous = text
+                    try? await Task.sleep(for: .milliseconds(230))
+                    continue
+                }
                 details = result
                 browser.search.annotate(request.item, details: result)
                 browser.homeState.storePreview(result, request: request)
                 // Still verify a stable listing before Play, but avoid waiting
                 // for optional artwork and descriptions on an explicit request.
-                let playable = request.play && season == nil && result.canPlay && !result.watchPath.isEmpty
+                let playable = request.play && change == nil && result.canPlay && !result.watchPath.isEmpty
                 if previous == text {
                     rememberSeason(result)
                     if playable || (result.canPlay && (!result.description.isEmpty || !result.episodes.isEmpty)) { return }
@@ -253,7 +253,7 @@ struct TitleDetails: View {
                     try? await Task.sleep(for: .milliseconds(50))
                     continue
                 }
-            }
+            } else { previous = nil }
             try? await Task.sleep(for: .milliseconds(230))
         }
         if details == nil || details?.canPlay != true {
@@ -265,14 +265,9 @@ struct TitleDetails: View {
     // series and episode labels identify exactly one entry in this list.
     private func rememberSeason(_ info: PreviewInfo) {
         guard valid, !history.privateViewing, !info.episodes.isEmpty else { return }
-        for title in history.titles {
-            let matching = info.episodes.indices.filter { index in
-                let ep = info.episodes[index]
-                if !ep.path.isEmpty { return ep.path == title.id }
-                return title.series == "series/" + request.item.name.lowercased() &&
-                    title.name.hasSuffix(" · " + ep.title) && (title.seasonInfo?.name == info.season || title.seasonInfo == nil)
-            }
-            if matching.count == 1, let index = matching.first {
+        let titles = history.titles
+        for (index, episode) in info.episodes.enumerated() {
+            if let title = info.historyMatch(episode, for: request.item, titles: titles) {
                 history.rememberSeason(info.progress(at: index, for: request.item, playing: title.id), path: title.id)
             }
         }
@@ -283,7 +278,7 @@ struct TitleDetails: View {
         guard let text = await browser.discover(request, action: "read"), valid,
               let verified = try? JSONDecoder().decode(PreviewInfo.self, from: Data(text.utf8)),
               verified.season == details.season, verified.watchPath == details.watchPath,
-              episode == nil ? verified.canPlay : verified.episodes.filter({ $0.id == episode?.id && $0.path == episode?.path }).count == 1
+              episode.map({ verified.selectedEpisode($0.id) != nil }) ?? verified.canPlay
         else {
             message = "This Netflix listing has changed. Reopen the title to refresh it."
             return
@@ -300,15 +295,50 @@ struct TitleDetails: View {
             browser.playAfterDismissal(target, history: history)
             return
         }
+        // A button click can race an unrelated navigation. Reserve this
+        // handoff before the player starts producing playback samples.
+        let pending = CataloguePlayback.pending(request)
+        let sourceDocument = browser.document
+        browser.cataloguePlayback = pending
+        defer {
+            if browser.cataloguePlayback?.token == pending.token, !browser.isPlayer, !browser.loading {
+                browser.cataloguePlayback = nil
+            }
+        }
         guard await browser.discover(request, action: episode == nil ? "play" : "episode",
                                      season: details.season, selection: episode?.title ?? "", number: episode?.number ?? "") == "selected"
-                || browser.isPlayer else { message = "Choose Show in Netflix to start playback."; return }
+        else { message = "Choose Show in Netflix to start playback."; return }
         for _ in 0..<40 {
-            guard valid else { return }
+            guard valid, browser.cataloguePlayback?.token == pending.token else { return }
             if let path = browser.requestedPath, browser.isPlayer {
+                if episode != nil {
+                    for _ in 0..<40 {
+                        guard valid, browser.cataloguePlayback?.token == pending.token else { return }
+                        if !browser.loading || browser.requestedPath != path { break }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+                let document = browser.document
+                func ready() -> Bool {
+                    valid && browser.cataloguePlayback?.token == pending.token && !browser.loading &&
+                        browser.document == document && (document == sourceDocument || document == sourceDocument + 1) &&
+                        browser.requestedPath == path && browser.webView.url?.path == path && browser.canShowInfo
+                }
+                if episode != nil, ready() {
+                    let menu = await browser.currentEpisodeMenu(path: path, while: ready)
+                    guard valid, browser.cataloguePlayback?.token == pending.token else { return }
+                    if ready() {
+                        browser.cataloguePlayback = verified.playback(request: request, path: path,
+                            episode: episode, currentMenu: menu, document: document)
+                    }
+                }
+                guard valid else { return }
                 handedOff = true
-                browser.cataloguePlayback = verified.playback(request: request, path: path, episode: episode)
                 browser.sheet = nil
+                if browser.cataloguePlayback?.confirmed == false, !history.privateViewing,
+                   history.personal.queue.contains(where: { $0.id == request.item.id }) {
+                    browser.showNotice("Couldn’t confirm the title. It remains in Up Next.")
+                }
                 return
             }
             try? await Task.sleep(for: .milliseconds(100))

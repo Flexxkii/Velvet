@@ -73,6 +73,53 @@ struct QueueLink: View {
     }
 }
 
+private struct StorageRecovery: View {
+    @ObservedObject var history: WatchHistory
+    let browser: Browser
+    let issue: ViewerStorageIssue
+    @State private var confirmReset = false
+    @State private var retried = false
+
+    private var resetMessage: String {
+        let scope = issue.affectsAllProfiles
+            ? "An unreadable file will be reset for all profiles on this Mac. Individual damaged records will be reset only for this profile."
+            : "Only damaged records for this profile will be reset."
+        let privacy = issue.damage.contains { $0.store == .privacy }
+            ? " Privacy settings will return to defaults, including saving recent searches. Review them before continuing." : ""
+        let retention = issue.affectsAllProfiles
+            ? " Whole-file recovery copies stay on this Mac until you clear that data for all profiles or sign out."
+            : " Velvet keeps a local recovery copy until you clear that data or sign out."
+        return scope + retention + privacy
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Some local data couldn’t be read", systemImage: "exclamationmark.triangle")
+                .font(.headline)
+            Text(issue.stores.formatted(.list(type: .and)))
+            Text(retried ? "The data is still unreadable. Private Viewing remains on." :
+                 "Private Viewing is on and your library is hidden until this is resolved.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Retry") {
+                    guard !browser.accessLocked, history.storageIssue == issue else { return }
+                    retried = true
+                    history.retryStorage()
+                }
+                Button("Reset Damaged Data…", role: .destructive) { confirmReset = true }
+                    .confirmationDialog("Reset damaged local data?", isPresented: $confirmReset, presenting: issue) { original in
+                        Button("Reset Damaged Data", role: .destructive) {
+                            guard !browser.accessLocked, history.storageIssue == original else { return }
+                            browser.resetBrowsing()
+                            history.recoverStorage(original)
+                        }
+                    } message: { _ in Text(resetMessage) }
+            }
+        }
+        .onChange(of: issue) { confirmReset = false }
+    }
+}
+
 struct LibraryDataControls: View {
     let browser: Browser
     @ObservedObject var history: WatchHistory
@@ -83,9 +130,14 @@ struct LibraryDataControls: View {
     @State private var confirm = false
     @State private var confirmClear = false
     @State private var confirmRestore = false
+    @State private var confirmDisableBackups = false
 
     var body: some View {
         Section {
+            if let issue = history.storageIssue {
+                StorageRecovery(history: history, browser: browser, issue: issue)
+                    .id(issue.profile)
+            }
             HStack {
                 Button("Export Library…") { choose(export: true) }
                 Button("Import…") { choose(export: false) }
@@ -103,10 +155,23 @@ struct LibraryDataControls: View {
                         Text("This replaces the active profile’s library. The current version becomes its next backup.")
                     }
             }.disabled(!history.recognized || operation != nil)
-            Toggle("Keep a local backup before library changes", isOn: $backups)
-                .onChange(of: backups) {
-                    if backups { history.snapshot() } else { history.clearBackups() }
+            Toggle("Keep a local backup before library changes", isOn: Binding(
+                get: { backups },
+                set: { enabled in
+                    if enabled { backups = true; history.snapshot() }
+                    else { confirmDisableBackups = true }
                 }
+            ))
+            .disabled(operation != nil)
+            .confirmationDialog("Turn off backups for all profiles?", isPresented: $confirmDisableBackups) {
+                Button("Turn Off and Delete Backups", role: .destructive) {
+                    guard !browser.accessLocked else { return }
+                    backups = false
+                    history.clearBackups()
+                }
+            } message: {
+                Text("This deletes previous library copies for every profile on this Mac. Current libraries and exported files stay unchanged.")
+            }
             Button("Erase All Local Viewer Data…", role: .destructive) { confirmClear = true }
                 .confirmationDialog("Clear viewer data for all profiles on this Mac?", isPresented: $confirmClear) {
                     Button("Erase Viewer Data", role: .destructive) {
@@ -114,7 +179,7 @@ struct LibraryDataControls: View {
                         browser.resetBrowsing()
                         history.eraseViewerData(whileWatching: browser.requestedPath)
                     }
-                } message: { Text("This clears local history, bookmarks, queues, collections, favourites, profile settings, language choices and backups. Exported files and your Netflix account stay unchanged.") }
+                } message: { Text("This clears local history, bookmarks, queues, collections, favourites, profile settings, language choices, backups and recovery copies. Exported files and your Netflix account stay unchanged.") }
             if let message { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
         } header: { Text("Library & privacy") } footer: {
             Text("Export saves this profile’s titles, bookmarks and notes in a readable JSON file. Import keeps local edits and up to 20 recent titles. One previous copy per profile stays on this Mac when backups are on. Disabling backups or clearing history deletes those copies.")
@@ -133,6 +198,7 @@ struct LibraryDataControls: View {
             pending = nil
             confirm = false
             confirmRestore = false
+            confirmDisableBackups = false
         }
         .onDisappear { operation?.cancel() }
     }

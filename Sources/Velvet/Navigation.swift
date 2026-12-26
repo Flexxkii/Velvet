@@ -122,11 +122,18 @@ struct Sidebar: View {
             if !items.isEmpty {
                 Section(header: sectionHeader(section)) {
                     ForEach(items, id: \.self) { item in
-                        let showCount = item == .local(.queue) && !history.personal.queue.isEmpty
-                        itemLabel(item.name, symbol: item.symbol,
-                                  shortcut: showCount ? String(history.personal.queue.count) : item.shortcut,
-                                  selected: selection.wrappedValue == item)
-                            .tag(item)
+                        if item == .local(.queue) {
+                            let count = history.personal.queue.count
+                            itemLabel(item.name, symbol: item.symbol, shortcut: count > 0 ? count.formatted() : nil,
+                                      selected: selection.wrappedValue == item)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityValue(count == 1 ? "1 title" : "\(count) titles")
+                                .tag(item)
+                        } else {
+                            itemLabel(item.name, symbol: item.symbol, shortcut: item.shortcut,
+                                      selected: selection.wrappedValue == item)
+                                .tag(item)
+                        }
                     }
                 }
             }
@@ -187,6 +194,7 @@ struct Sidebar: View {
 }
 
 struct NavigationCommands: Commands {
+    @FocusedObject private var focusedCatalogue: FullScreenCatalogue?
     @AppStorage("immersivePlayback") private var immersivePlayback = true
     @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
     @ObservedObject var browser: Browser
@@ -204,6 +212,15 @@ struct NavigationCommands: Commands {
     }
     private var canPresent: Bool { available && !controls.miniPlayer }
     private var playerReady: Bool { available && browser.canShowInfo && !browser.loading }
+
+    // The player can be key in WebKit's separate Space. Recheck ownership
+    // when the command fires, including while a replacement alert is pending.
+    private var activeCatalogue: FullScreenCatalogue? {
+        guard let focusedCatalogue, browser.fullscreenCatalogue === focusedCatalogue,
+              browser.fullscreenState == .inFullscreen, !browser.accessLocked,
+              focusedCatalogue.acceptsNavigation(hasSheet: browser.sheet != nil) else { return nil }
+        return focusedCatalogue
+    }
 
     private func revealCatalogueWindow() {
         guard browser.fullscreenCatalogue != nil, let window = controls.window else { return }
@@ -246,11 +263,20 @@ struct NavigationCommands: Commands {
             }
             collectionCommands
             Divider()
-            Button("Back", action: browser.back).keyboardShortcut("[")
-                .disabled(!available || (!browser.canGoBack && !browser.hasReturnSection && browser.library == nil))
-            Button("Forward", action: browser.forward).keyboardShortcut("]")
-                .disabled(!available || !browser.canGoForward || browser.library != nil)
-            Button("Reload", action: browser.reload).keyboardShortcut("r").disabled(!available)
+            if browser.fullscreenCatalogue != nil {
+                Button("Back") { activeCatalogue?.back() }.keyboardShortcut("[")
+                    .disabled(activeCatalogue?.canGoBack != true)
+                Button("Forward") { activeCatalogue?.forward() }.keyboardShortcut("]")
+                    .disabled(activeCatalogue?.canGoForward != true)
+                Button("Reload") { activeCatalogue?.reload() }.keyboardShortcut("r")
+                    .disabled(activeCatalogue == nil)
+            } else {
+                Button("Back", action: browser.back).keyboardShortcut("[")
+                    .disabled(!available || (!browser.canGoBack && !browser.hasReturnSection && browser.library == nil))
+                Button("Forward", action: browser.forward).keyboardShortcut("]")
+                    .disabled(!available || !browser.canGoForward || browser.library != nil)
+                Button("Reload", action: browser.reload).keyboardShortcut("r").disabled(!available)
+            }
             Divider()
             Button("Search…", action: browser.showSearch).keyboardShortcut("f").disabled(!canPresent)
             Button("Switch Profile…", action: browser.showProfiles).disabled(!canPresent)
@@ -306,7 +332,7 @@ struct NavigationCommands: Commands {
             .disabled(!browser.isPlayer || browser.failure != nil || browser.library != nil)
             if menuBar.enabled || menuBar.showing {
                 Button(menuBar.showing ? "Hide Menu Bar Controller" : "Show Menu Bar Controller", action: menuBar.toggle)
-                    .keyboardShortcut("u", modifiers: [.command, .shift])
+                    .keyboardShortcut(PlaybackShortcuts.Chord.menuBar.shortcut)
                     .disabled(browser.sheet != nil || !browser.canShowInfo)
             }
             SleepTimerMenu(timer: timer)

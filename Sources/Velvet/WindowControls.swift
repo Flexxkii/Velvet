@@ -31,6 +31,8 @@ final class WindowControls: NSObject, ObservableObject {
     private var destination: Destination?
     private var switchRevision = 0
     private var changingSpace = false
+    private var spaceTimeout: Task<Void, Never>?
+    static let spaceRecovered = Notification.Name("Velvet.WindowControls.spaceRecovered")
     private var switchTimeout: Task<Void, Never>?
     private var revealTask: Task<Void, Never>?
     private(set) var usingExistingSpace = false
@@ -138,6 +140,47 @@ final class WindowControls: NSObject, ObservableObject {
         if cinemaBlack { cinemaBlack = false }
     }
 
+    // AppKit can omit completion after an interrupted Space animation. A
+    // Cinema request also needs coverage if AppKit never even sends "will".
+    func watchSpaceTransition(on target: NSWindow) {
+        guard window === target else { return }
+        spaceTimeout?.cancel()
+        spaceTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.recoverInterruptedSpace()
+        }
+    }
+
+    private func endSpaceTransition() {
+        spaceTimeout?.cancel()
+        spaceTimeout = nil
+        changingSpace = false
+        revealVideo()
+    }
+
+    func recoverInterruptedSpace() {
+        guard spaceTimeout != nil, let window else { return }
+        // Drop queued shortcuts rather than replaying them after a timeout.
+        cancelModeSwitch()
+        settleSpace(on: window, fullScreen: window.styleMask.contains(.fullScreen))
+        NotificationCenter.default.post(name: Self.spaceRecovered, object: window)
+    }
+
+    private func settleSpace(on window: NSWindow, fullScreen: Bool) {
+        endSpaceTransition()
+        self.fullScreen = fullScreen
+        if fullScreen {
+            fullScreenToolbar.install(on: window)
+            if destination != nil { requestFullScreen(false, on: window) }
+        } else {
+            fullScreenToolbar.remove()
+            if cinemaMode { finishCinema() }
+            else if changingSize { applyFrame() }
+            resumeModeSwitch()
+        }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         columns = defaults.bool(forKey: "sidebarCollapsed") ? .detailOnly : .all
@@ -148,7 +191,7 @@ final class WindowControls: NSObject, ObservableObject {
         guard self.window !== window else { return }
         fullScreenToolbar.remove()
         cancelModeSwitch()
-        changingSpace = false
+        endSpaceTransition()
         usingExistingSpace = false
         pendingSnap?.cancel()
         displayRecovery?.cancel()
@@ -184,25 +227,19 @@ final class WindowControls: NSObject, ObservableObject {
         guard let window else { return }
         switch notification.name {
         case NSWindow.willEnterFullScreenNotification:
+            watchSpaceTransition(on: window)
             changingSpace = true
             fullScreen = true
             fadeVideo()
         case NSWindow.didEnterFullScreenNotification:
-            changingSpace = false
-            fullScreenToolbar.install(on: window)
-            revealVideo()
-            if destination != nil { requestFullScreen(false, on: window) }
+            settleSpace(on: window, fullScreen: true)
         case NSWindow.willExitFullScreenNotification:
+            watchSpaceTransition(on: window)
             changingSpace = true
             fullScreenToolbar.remove()
             fadeVideo()
         case NSWindow.didExitFullScreenNotification:
-            changingSpace = false
-            revealVideo()
-            fullScreen = false
-            if cinemaMode { finishCinema() }
-            else if changingSize { applyFrame() }
-            resumeModeSwitch()
+            settleSpace(on: window, fullScreen: false)
         case NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification:
             minimized = window.isMiniaturized
         case NSWindow.didMoveNotification where miniPlayer && !changingSize && !window.inLiveResize:
@@ -210,6 +247,7 @@ final class WindowControls: NSObject, ObservableObject {
             snapAfterDrag(window)
         case NSWindow.willCloseNotification:
             fullScreenToolbar.remove()
+            endSpaceTransition()
             cancelModeSwitch()
             pendingSnap?.cancel()
             displayRecovery?.cancel()
@@ -330,7 +368,7 @@ final class WindowControls: NSObject, ObservableObject {
             resumeModeSwitch()
         }
         let saved = defaults.string(forKey: frameKey).map(NSRectFromString)
-        let target = cinemaOrigin?.restoredFrame ?? saved ?? window.frame
+        let target = saved ?? window.frame
         let display = screens.first { $0.visibleFrame.contains(NSPoint(x: target.midX, y: target.midY)) } ?? screen
         let fitted: NSRect
         if miniPlayer {
@@ -344,6 +382,11 @@ final class WindowControls: NSObject, ObservableObject {
             window.aspectRatio = NSSize(width: miniLayout.aspect, height: 1)
             fitted = miniLayout.frame(width: useSize ? miniSize.width : target.width, relativeTo: target,
                                       in: display.visibleFrame, corner: useCorner ? miniCorner : nil, inset: miniInset)
+        } else if let cinemaOrigin {
+            fitted = cinemaOrigin.fittedFrame(
+                displays: screens.map { (CinemaDisplay.identifier($0), $0.visibleFrame) },
+                fallback: screen.visibleFrame, minimum: minimum
+            )
         } else {
             fitted = Self.fitted(target, minimum: minimum, screen: display.visibleFrame)
         }

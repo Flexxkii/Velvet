@@ -31,9 +31,21 @@ package struct EpisodeReadout: Decodable {
 
     package static let script = #"""
         \#(PlayerReadout.player)
-        if (!video || blocked || location.pathname !== expectedPath) return;
+        if (!currentPlayer(expectedPath) || blocked) return;
         const find = (selector, root = document) => [...root.querySelectorAll(selector)].find(visible);
-        const enabled = node => !!node?.isConnected && !node.closest('[disabled],[inert],[aria-disabled="true"]');
+        const enabled = node => !!node?.isConnected && !node.closest(':disabled,[disabled],[inert],[aria-disabled="true" i]');
+        const episodeControl = (() => {
+            \#(DiscoveryReadout.playbackControls)
+            return row => {
+                // Plain rows can be their own listbox actions. With nested
+                // controls, never send Enter or a coordinate click to the row.
+                const candidates = [...row.querySelectorAll(controls)];
+                if (row.matches('a[href]')) candidates.push(row);
+                if (!candidates.length) return promotion(row) ? null : row;
+                return uniqueTarget(candidates.filter(n =>
+                    n.matches('a[href]') || /^(play|resume)\b/i.test(label(n))));
+            };
+        })();
         const rendered = el => el && el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
             !el.closest('[aria-hidden="true"]') && getComputedStyle(el).opacity !== '0';
         const text = node => rendered(node) ? node.innerText.replace(/\s+/g,' ').trim() : '';
@@ -55,7 +67,7 @@ package struct EpisodeReadout: Decodable {
                 el.querySelector('[aria-label^="Chapter " i],[aria-label^="Episode " i]'));
         const fullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
         const samePlayer = sheet => sheet.fullscreen === fullscreen() && sheet.video === video &&
-            location.pathname === expectedPath && video.isConnected && visible(video) && !playerObstructed();
+            currentPlayer(expectedPath) && !playerObstructed();
         const active = () => globalThis.velvetEpisodes?.token === token &&
             samePlayer(globalThis.velvetEpisodes) && !video.error && !video.seeking;
         const wait = async (predicate, duration = 800) => {
@@ -89,8 +101,10 @@ package struct EpisodeReadout: Decodable {
         const direct = action => find(action === 'next'
             ? '[data-uia="control-next"],button[aria-label="Next Episode" i]'
             : '[data-uia="control-previous"],button[aria-label="Previous Episode" i]');
-        if (['previous','next'].includes(action) && enabled(direct(action))) {
-            direct(action).click();
+        if (['previous','next'].includes(action) && sheet.direct?.[action]) {
+            const control = direct(action);
+            if (control !== sheet.direct[action] || !enabled(control)) return;
+            control.click();
             return 'selected';
         }
         // A visible language or speed picker is not an episode menu.
@@ -191,8 +205,21 @@ package struct EpisodeReadout: Decodable {
             if (rows.length) return rows;
             return [...menu.children].filter(eligible);
         };
-        const titles = () => episodeRows().map(el => text(el.querySelector('[data-uia="episode-title"]')) ||
-            el.innerText.trim().split('\n').find(line => !/^\d+$/.test(line)) || label(el)).join('\n');
+        const episodeFields = (row, i) => {
+            const lines = row.innerText.split(/\n+/).map(s => s.trim()).filter(Boolean);
+            const number = text(row.querySelector('[data-uia="episode-number"]')) ||
+                (/^\d+$/.test(lines[0]) ? lines.shift() : String(i+1));
+            const title = (text(row.querySelector('[data-uia="episode-title"]')) ||
+                lines.find(s => s !== number) || label(row)).slice(0, 240);
+            // undefined means a resolvable linkless row. null means unsafe.
+            const control = episodeControl(row);
+            const watchPath = control === null ? null : control.pathname;
+            return {lines,number,title,watchPath};
+        };
+        const identities = () => episodeRows().map((row, i) => {
+            const {number,title,watchPath} = episodeFields(row,i);
+            return {key:JSON.stringify([number,title]).normalize(), path:watchPath};
+        });
         const choices = () => seasonControl?.options ? [...seasonControl.options] :
             [...document.querySelectorAll('[data-uia="season-item"],[role="option"]')].filter(el =>
                 visible(el) && (el.matches('[data-uia="season-item"]') && menu.contains(el) ||
@@ -213,8 +240,9 @@ package struct EpisodeReadout: Decodable {
         // A Netflix listbox may listen on a nested hit target or handle
         // navigation at the list level. Only send Return after the list
         // confirms that the intended row has keyboard focus.
-        const activate = async (target, items) => {
-            if (!active() || !menu?.contains(target) || !enabled(target) || !rendered(target)) return false;
+        const activate = async (target, items, matches = () => true) => {
+            const valid = () => active() && menu?.contains(target) && enabled(target) && rendered(target) && matches();
+            if (!valid()) return false;
             const focus = () => {
                 const owner = menu.querySelector('[aria-activedescendant]') || menu;
                 const id = owner.getAttribute('aria-activedescendant');
@@ -229,7 +257,7 @@ package struct EpisodeReadout: Decodable {
                 const up = items.indexOf(current) > destination;
                 key(current, up ? 'ArrowUp' : 'ArrowDown', up ? 38 : 40);
                 const moved = await wait(() => focus() !== current, 120);
-                if (!active() || !original.contains(target) || !visible(original)) return false;
+                if (!valid() || !visible(original)) return false;
                 if (!moved) break;
             }
             if (focus() === target && visible(target)) {
@@ -243,7 +271,7 @@ package struct EpisodeReadout: Decodable {
             if (!hit || !target.contains(hit) || !visible(target)) return false;
             const args = {clientX:x,clientY:y,view:window,button:0,bubbles:true,cancelable:true};
             for (const type of ['mouseover','mousemove','mousedown','mouseup','click']) {
-                if (!active() || !target.contains(hit) || !enabled(target)) break;
+                if (!valid() || !target.contains(hit) || !enabled(hit)) return false;
                 hit.dispatchEvent(new MouseEvent(type,{...args,buttons:type === 'mousedown' ? 1 : 0}));
             }
             return true;
@@ -272,13 +300,14 @@ package struct EpisodeReadout: Decodable {
             return finish({episodes:[], seasons:sheet.index, season:label(current), hasSeasonList:true,
                 previous:false, next:false, available:true});
         }
-        const previousTitles = requested ? titles() : '';
+        const previous = requested ? identities() : [];
         if (requested && sheet.index) {
-            const item = index?.find(el => label(el) === requested);
-            if (!item || !active()) return;
+            const matches = index?.filter(el => label(el) === requested);
+            if (matches?.length !== 1 || !active()) return;
+            const item = matches[0];
             if (!sheet.separate) sheet.index = null;
             sheet.level = requested;
-            if (!await activate(item, index)) return;
+            if (!await activate(item, index, () => label(item) === requested)) return;
         } else if (seasonControl && enabled(seasonControl) && (action === 'open' || requested)) {
             if (!seasonControl.options && !choices().length) {
                 seasonControl.click();
@@ -288,8 +317,9 @@ package struct EpisodeReadout: Decodable {
             const options = choices().filter(enabled);
             sheet.seasons = options.map(label).filter(Boolean);
             if (requested) {
-                const item = options.find(el => label(el) === requested);
-                if (!item) return;
+                const matches = options.filter(el => label(el) === requested);
+                if (matches.length !== 1) return;
+                const item = matches[0];
                 if (!restore) sheet.choices = [];
                 sheet.level = requested;
                 if (seasonControl.options) {
@@ -299,13 +329,19 @@ package struct EpisodeReadout: Decodable {
             } else if (!seasonControl.options) seasonControl.click();
         } else if (requested) return;
         if (requested) {
-            // A picker can switch labels immediately while its old rows
-            // remain visible until Netflix finishes loading the season.
+            // A changed first row can coexist with the old season's tail.
+            // Compare paths when available, otherwise the full row labels.
+            const paths = new Set(previous.map(ep => ep.path).filter(Boolean));
+            const labels = new Set(previous.map(ep => ep.key));
+            const linkless = new Set(previous.filter(ep => !ep.path).map(ep => ep.key));
             let last = '';
             const refreshed = await wait(() => {
                 refreshMenu();
-                const current = seasonName() === requested && titles();
-                const stable = current && current !== previousTitles && last === current;
+                const rows = seasonName() === requested ? identities() : [];
+                const fresh = rows.length && rows.every(ep => ep.path
+                    ? !paths.has(ep.path) && !linkless.has(ep.key) : !labels.has(ep.key));
+                const current = fresh ? JSON.stringify(rows) : '';
+                const stable = current && last === current;
                 last = current;
                 return stable;
             }, 1600);
@@ -320,28 +356,40 @@ package struct EpisodeReadout: Decodable {
             ? [...menu.querySelectorAll(':scope > [data-uia="episode-pane-item"]')].filter(rendered)
             : episodeRows();
         if (rows.length && name && text(rows[0]) === name && !rows[0].matches('[aria-selected="true"]')) rows.shift();
-        const episodes = rows.map((row, i) => {
-            const lines = row.innerText.split(/\n+/).map(s => s.trim()).filter(Boolean);
-            const number = text(row.querySelector('[data-uia="episode-number"]')) ||
-                (/^\d+$/.test(lines[0]) ? lines.shift() : String(i+1));
-            const title = (text(row.querySelector('[data-uia="episode-title"]')) ||
-                lines.find(s => s !== number) || label(row)).slice(0, 240);
+        const readEpisode = (row, i) => {
+            const {lines,number,title,watchPath} = episodeFields(row,i);
             const summary = (text(row.querySelector('[data-uia="episode-synopsis"],[data-uia="episode-description"],p')) ||
                 lines.filter(s => s !== number && s !== title).join(' ')).replace(/^Now Playing\b\s*/i, '').slice(0, 800);
-            const current = row.matches(selected) || !!find(selected, row) ||
-                Array.from(row.querySelectorAll('a[href]')).some(a => rendered(a) && a.origin === location.origin && a.pathname === expectedPath);
-            // A card can omit its link. Do not equate catalogue or season IDs with watch IDs.
-            const links = [row, ...row.querySelectorAll('a[href]')].filter(a => rendered(a) &&
-                a.matches('a[href]') && a.origin === location.origin && /^\/watch\/\d{1,16}$/.test(a.pathname));
-            const watchPath = links.length === 1 ? links[0].pathname : undefined;
+            const marked = row.matches(selected) || !!find(selected, row);
+            const current = watchPath === expectedPath || (watchPath === undefined && marked);
+            const usable = watchPath !== null && (!marked || current);
             const length = lines.find(line => /^\d{1,3}\s*(m|min)$/i.test(line));
             const minutes = length ? parseInt(length,10) : undefined;
-            return {id: JSON.stringify([name,number,title]), number,title,summary,current,watchPath,minutes,enabled:enabled(row)};
+            const id = JSON.stringify([name,number,title,watchPath]).normalize();
+            return {id,number,title,summary,current,watchPath,minutes,enabled:usable && enabled(row)};
+        };
+        const episodes = rows.map(readEpisode);
+        const ids = new Set(), duplicates = new Set();
+        for (const ep of episodes) {
+            if (ids.has(ep.id)) duplicates.add(ep.id);
+            ids.add(ep.id);
+        }
+        episodes.forEach((ep,i) => {
+            if (duplicates.has(ep.id)) {
+                ep.id += '#' + i;
+                ep.enabled = ep.current = false;
+            }
         });
-        if (action === 'open' && !episodes.some(ep => ep.current)) {
+        if (action === 'open' && !(typeof strictCurrent !== 'undefined' && strictCurrent) &&
+            !episodes.some(ep => ep.current)) {
             const title = text(find('[data-uia="video-title"]'));
-            const matches = episodes.filter(ep => ep.title && title.endsWith(ep.title));
+            const matches = episodes.filter(ep => ep.enabled && ep.watchPath === undefined && ep.title && title.endsWith(ep.title));
             if (matches.length === 1) matches[0].current = true;
+        }
+        const marked = episodes.filter(ep => ep.current);
+        if (marked.length > 1 || (sheet.current && marked.length && marked[0].id !== sheet.current)) {
+            sheet.current = null;
+            for (const ep of episodes) ep.current = false;
         }
         if (action === 'open' || action === 'season' && !sheet.current)
             sheet.current = episodes.find(ep => ep.current)?.id;
@@ -357,14 +405,25 @@ package struct EpisodeReadout: Decodable {
             const target = episodes[index];
             if (!target?.enabled || target.current || !active() ||
                 !sheet.choices?.includes(target.id) || !rows[index].isConnected) return;
-            if (!await activate(rows[index], [header(), ...rows].filter(Boolean))) return;
+            const control = episodeControl(rows[index]);
+            const stillMatches = () => {
+                if (seasonName() !== name || episodeControl(rows[index]) !== control) return false;
+                const fresh = readEpisode(rows[index], index);
+                return fresh.enabled && fresh.id === target.id;
+            };
+            if (!control || !await activate(control, [header(), ...rows].filter(Boolean), stillMatches)) return;
             return 'selected';
         }
         if (!['open','season'].includes(action)) return;
         sheet.choices = episodes.filter(ep => ep.enabled && !ep.current).map(ep => ep.id);
+        sheet.direct = {};
+        for (const direction of ['previous','next']) {
+            const control = direct(direction);
+            if (enabled(control)) sheet.direct[direction] = control;
+        }
         sheet.header = readOnly ? '' : label(header());
         if (action === 'open') sheet.initialHeader = sheet.header;
         return finish({episodes,seasons,season:name,hasSeasonList:!!sheet.header,available:!!menu || enabled(button),
-            previous:enabled(direct('previous')) || neighbor(-1), next:enabled(direct('next')) || neighbor(1)});
+            previous:!!sheet.direct.previous || neighbor(-1), next:!!sheet.direct.next || neighbor(1)});
         """#
 }

@@ -13,16 +13,19 @@ struct UpdateSheet: View {
         VStack(spacing: 16) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 72, height: 72)
                 .accessibilityHidden(true)
-            if updates.checking {
+            switch updates.state {
+            case .idle:
+                Text("Check for updates").font(.title2.bold())
+            case .checking:
                 Text("Checking for updates…").font(.title2.bold())
                 ProgressView().controlSize(.small)
-            } else if let failure = updates.failure {
+            case .failed(let failure):
                 Text("Couldn’t check for updates").font(.title2.bold())
                 Text(failure).foregroundStyle(.secondary)
-            } else if let instructions {
+            case .available where instructions != nil:
                 Text("Download verified").font(.title2.bold())
-                Text(instructions).foregroundStyle(.secondary)
-            } else if let item = updates.available {
+                if let instructions { Text(instructions).foregroundStyle(.secondary) }
+            case .available(let item):
                 Text("Velvet \(item.version) is available").font(.title2.bold())
                 Text("You have Velvet \(updates.version). The Apple silicon download is ad hoc signed and unnotarized. macOS may block it.")
                     .foregroundStyle(.secondary)
@@ -31,14 +34,16 @@ struct UpdateSheet: View {
                 } else if let downloadError {
                     Text(downloadError).foregroundStyle(.secondary)
                 }
-            } else {
+            case .current:
                 Text("You’re up to date").font(.title2.bold())
                 Text("Velvet \(updates.version) is installed.").foregroundStyle(.secondary)
             }
             HStack {
                 Button(downloading || updates.checking ? "Cancel" : "Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                if updates.failure != nil {
+                if case .idle = updates.state {
+                    Button("Check Now") { retry += 1 }.keyboardShortcut(.defaultAction)
+                } else if updates.failure != nil {
                     Button("Try Again") { retry += 1 }.keyboardShortcut(.defaultAction)
                 } else if let item = updates.available, instructions == nil && !downloading {
                     #if arch(arm64)

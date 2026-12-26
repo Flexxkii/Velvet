@@ -22,10 +22,17 @@ struct QuickAction: Identifiable {
     var item: SavedTitle? = nil
     var progress: Double? = nil
     var keywords = ""
+    var hasSeason = false
+
+    var isEpisode: Bool { hasSeason || item?.isEpisode == true }
+    var isRemoteSearch: Bool {
+        if case .search = id { return true }
+        return false
+    }
 
     init(_ id: Target, _ name: String, _ symbol: String, _ shortcut: String = "",
          detail: String = "", enabled: Bool = true, item: SavedTitle? = nil,
-         progress: Double? = nil, keywords: String = "") {
+         progress: Double? = nil, keywords: String = "", hasSeason: Bool = false) {
         self.id = id
         self.name = name
         self.symbol = symbol
@@ -35,6 +42,7 @@ struct QuickAction: Identifiable {
         self.item = item
         self.progress = progress
         self.keywords = keywords
+        self.hasSeason = hasSeason
     }
 
     static func results(query: String, titles: [RecentTitle], bookmarks: [SceneBookmark],
@@ -63,6 +71,46 @@ struct QuickAction: Identifiable {
         if cinema || (player && !mini) {
             actions.append(Self(.cinema, cinema ? "Exit Cinema Mode" : "Enter Cinema Mode", "film", shortcuts.label(.cinema)))
         }
+        let (recent, scenes) = savedActions(titles: titles, bookmarks: bookmarks, personal: personal)
+        if !player, let first = recent.first { actions.append(first) }
+        actions += searches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }.prefix(5).map { Self(.suggestion($0), $0, "clock", detail: "Recent search") }
+        let sections = [LibrarySection.home, .search] + LibrarySection.allCases.filter { $0 != .search }
+        actions += sections.map { Self(.library($0), $0.rawValue, $0.icon, SidebarDestination.local($0).shortcut ?? "") }
+        actions += personal.collections.map { Self(.library(.collection($0.id)), $0.name, "folder", detail: "Collection") }
+        actions += Catalogue.allCases.map { page in
+            Self(.catalogue(page), page.name, page.symbol, SidebarDestination.web(page).shortcut ?? "")
+        }
+        actions += [
+            Self(.privateViewing, privateViewing ? "Turn Off Private Viewing" : "Turn On Private Viewing",
+                 "eye.slash", shortcuts.label(.privateViewing)),
+            Self(.sheet(.link), "Open Netflix Link…", "link", "⌘L"),
+            Self(.sheet(.shortcuts), "Keyboard Shortcuts", "keyboard", "⌘/"),
+            Self(.settings, "Settings…", "gearshape", "⌘,")
+        ]
+        actions += recent.dropFirst(player ? 0 : 1)
+        actions += scenes
+        actions = actions.filter { row in
+            switch filter {
+            case .all: return true
+            case .films, .episodes:
+                guard case .title = row.id else { return false }
+                return row.isEpisode == (filter == .episodes)
+            case .bookmarks:
+                if case .scene = row.id { return true }
+                return false
+            }
+        }
+        guard let url = Catalogue.search(term) else { return actions }
+        var matches = ranked(actions, for: term)
+        // Keep search within reach without splitting a group of exact saved names.
+        let exactCount = matches.prefix { $0.item != nil && exact($0.name, term: term) }.count
+        matches.insert(Self(.search(url), "Search Netflix for “\(term)”", "magnifyingglass"),
+                       at: min(max(3, exactCount), matches.count))
+        return matches
+    }
+
+    static func savedActions(titles: [RecentTitle], bookmarks: [SceneBookmark],
+                             personal: PersonalLibrary) -> (titles: [Self], scenes: [Self]) {
         let progress = Dictionary(titles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var tags: [String: [String]] = [:]
         for item in personal.queue { tags[item.id, default: []].append("Up Next") }
@@ -79,56 +127,49 @@ struct QuickAction: Identifiable {
             return Self(.title(item.id), item.name, "play.circle",
                         detail: title?.remaining ?? labels.first ?? "", item: item,
                         progress: title.map { $0.point.position / $0.point.duration },
-                        keywords: labels.joined(separator: " "))
+                        keywords: labels.joined(separator: " "), hasSeason: title?.seasonInfo != nil)
         }
-        if !player, let first = recent.first { actions.append(first) }
-        actions += searches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }.prefix(5).map { Self(.suggestion($0), $0, "clock", detail: "Recent search") }
-        let sections = [LibrarySection.home, .search] + LibrarySection.allCases.filter { $0 != .search }
-        actions += sections.map { Self(.library($0), $0.rawValue, $0.icon, $0 == .search ? "⌘F" : "") }
-        actions += personal.collections.map { Self(.library(.collection($0.id)), $0.name, "folder", detail: "Collection") }
-        actions += Catalogue.allCases.enumerated().map { index, page in
-            Self(.catalogue(page), page.name, page.symbol, "⌘\(index + 1)")
-        }
-        actions += [
-            Self(.privateViewing, privateViewing ? "Turn Off Private Viewing" : "Turn On Private Viewing",
-                 "eye.slash", shortcuts.label(.privateViewing)),
-            Self(.sheet(.link), "Open Netflix Link…", "link", "⌘L"),
-            Self(.sheet(.shortcuts), "Keyboard Shortcuts", "keyboard", "⌘/"),
-            Self(.settings, "Settings…", "gearshape", "⌘,")
-        ]
-        actions += recent.dropFirst(player ? 0 : 1)
-        actions += bookmarks.map {
+        let scenes = bookmarks.map {
             Self(.scene($0.id), $0.name, "bookmark.fill", detail: "\($0.item.name) · \($0.item.point.timestamp)",
                  item: SavedTitle($0.item), progress: $0.item.point.position / $0.item.point.duration,
-                 keywords: [$0.folder, $0.notes].compactMap { $0 }.joined(separator: " "))
+                 keywords: [$0.folder, $0.notes].compactMap { $0 }.joined(separator: " "),
+                 hasSeason: $0.item.seasonInfo != nil || progress[$0.item.id]?.seasonInfo != nil)
         }
-        actions = actions.filter { row in
-            switch filter {
-            case .all: return true
-            case .films, .episodes:
-                guard case .title = row.id, let item = row.item else { return false }
-                return item.isEpisode == (filter == .episodes)
-            case .bookmarks:
-                if case .scene = row.id { return true }
-                return false
+        return (recent, scenes)
+    }
+
+    static func exact(_ name: String, term: String) -> Bool {
+        name.compare(term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                     locale: .current) == .orderedSame
+    }
+
+    // Preserve recency within each rank. Catalogue IDs retain a saved title
+    // even when its current display name differs from the one in the library.
+    static func ranked(_ actions: [Self], for term: String, including catalogueIDs: Set<String> = []) -> [Self] {
+        let words = term.split(whereSeparator: \.isWhitespace).map(String.init)
+        var saved = [Self](), exactNames = [Self](), names = [Self](), others = [Self]()
+        for row in actions {
+            if exact(row.name, term: term) {
+                if row.item != nil { saved.append(row) } else { exactNames.append(row) }
+            } else if words.allSatisfy({ row.name.localizedStandardContains($0) }) {
+                names.append(row)
+            } else if case .title(let id) = row.id, catalogueIDs.contains(id) {
+                others.append(row)
+            } else {
+                let label = row.name + " " + row.detail + " " + row.keywords
+                if words.allSatisfy({ label.localizedStandardContains($0) }) { others.append(row) }
             }
         }
-        guard let url = Catalogue.search(term) else { return actions }
-        let words = term.split(whereSeparator: \.isWhitespace)
-        var matches = actions.filter { row in
-            let label = row.name + " " + row.detail + " " + row.keywords
-            return words.allSatisfy { label.localizedStandardContains(String($0)) }
-        }
-        // Keep a direct Netflix search within reach even if many local rows match.
-        matches.insert(Self(.search(url), "Search Netflix for “\(term)”", "magnifyingglass"),
-                       at: min(3, matches.count))
-        return matches
+        return saved + exactNames + names + others
     }
 
     static func selection(in rows: [Self], current: Target?, step: Int = 0) -> Self? {
         let available = rows.filter(\.enabled)
         guard !available.isEmpty else { return nil }
-        let index = available.firstIndex { $0.id == current } ?? 0
+        let selected = available.firstIndex { $0.id == current }
+        // Never submit a local query just because its last match disappeared.
+        if selected == nil, step == 0 { return available.first { !$0.isRemoteSearch } }
+        let index = selected ?? 0
         return available[(index + step + available.count) % available.count]
     }
 }
@@ -178,8 +219,9 @@ struct CommandPalette: View {
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    if rows.isEmpty {
-                        ContentUnavailableView("No saved matches", systemImage: "magnifyingglass")
+                    if rows.allSatisfy(\.isRemoteSearch) {
+                        ContentUnavailableView("No saved matches", systemImage: "magnifyingglass",
+                                               description: rows.isEmpty ? nil : Text("Choose Search Netflix to send this query."))
                     }
                     LazyVStack(spacing: 2) {
                         ForEach(rows) { row in

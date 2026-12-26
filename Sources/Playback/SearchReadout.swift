@@ -6,9 +6,14 @@ package enum SearchReadout {
         const params = new URL(location.href).searchParams;
         if (!allowed || location.pathname !== '/search' || !expected || params.get('q') !== expected ||
             params.getAll('q').length !== 1 || params.has('jbv') || gated() ||
-            first(document,'[role=dialog],[role=alertdialog],.previewModal--container')) return;
+            first(document,'[role=dialog],[role=alertdialog],[aria-modal=true],.previewModal--container,[data-uia="previewModal--container"],[data-uia="preview-modal"]')) return;
+        // A missing results region can mean a loading page or a changed layout.
+        // Ordinary recommendations elsewhere on the page are not query results.
+        const section = first(document,'.search-results,.searchResults,[data-uia="search-results"]');
+        if (first(document,'.search-no-results,[data-uia="search-no-results"]')) return '[]';
+        if (!section || section.closest('[aria-busy=true]') || first(section,'[aria-busy=true]')) return;
+        if (first(section,'.no-results,[data-uia="no-results"]')) return '[]';
         const seen = new Set(), cards = [];
-        const section = first(document,'.search-results,.searchResults,[data-uia="search-results"]') || document;
         const cardSelector = '.title-card,[data-uia="title-card"],.slider-item,[data-uia="search-result"]';
         for (const link of section.querySelectorAll('a[href]')) {
             if (link.closest('header,footer,nav,[role=navigation]') || !enabled(link) || !pathOf(link)) continue;
@@ -30,6 +35,6 @@ package enum SearchReadout {
             cards.push({name:title, path, artwork:artwork(card), kind:format, genres});
             if (cards.length >= 150) break;
         }
-        return JSON.stringify(cards);
+        if (cards.length) return JSON.stringify(cards);
         """#
 }

@@ -9,7 +9,6 @@ fi
 app="$PWD/build/Velvet.app"
 info="$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw "$info")"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 cmp "$info" Packaging/Info.plist
 codesign --verify --strict "$app"
 base="Velvet-$version"
@@ -20,6 +19,21 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+swiftc -swift-version 6 -parse-as-library Packaging/SignUpdate.swift Sources/Velvet/UpdateFeed.swift -o "$work/sign-update"
+if [[ "${1:-}" == --release ]]; then
+    [[ "$(lipo -archs "$app/Contents/MacOS/Velvet")" == arm64 ]]
+    # Stage before tagging the candidate. Only stable release tags are baselines.
+    previous_tag="$(git tag --list 'v*' --sort=-version:refname | awk '/^v[0-9]+[.][0-9]+[.][0-9]+$/ && !seen++ {print}')"
+    if [[ -z "$previous_tag" ]]; then
+        echo "Fetch the previous stable release tags before staging an update." >&2
+        exit 1
+    fi
+    git show "refs/tags/$previous_tag:Packaging/Info.plist" > "$work/previous.plist"
+    [[ "v$(plutil -extract CFBundleShortVersionString raw "$work/previous.plist")" == "$previous_tag" ]]
+    "$work/sign-update" --check "$work/previous.plist"
+else
+    "$work/sign-update" --check
+fi
 mkdir "$work/mount" "$work/extract"
 if ! command -v rsvg-convert >/dev/null; then
     echo "Install librsvg to render the disk image background." >&2
@@ -60,12 +74,10 @@ done
 # Local packages need no release credentials. Stage a matching pair for GitHub
 # only after the image has passed all layout, signature and contents checks.
 if [[ "${1:-}" == --release ]]; then
-    [[ "$(lipo -archs "$app/Contents/MacOS/Velvet")" == arm64 ]]
     release_dir="build/release-$version"
     image="$base-arm64-unnotarized.dmg"
     cp "build/$base.dmg" "$work/$image"
-    swiftc Packaging/SignUpdate.swift -o .build/velvet-sign-update
-    .build/velvet-sign-update "$work/$image" "$work/velvet-update.json"
+    "$work/sign-update" --release "$work/previous.plist" "$work/$image" "$work/velvet-update.json"
     mkdir -p "$release_dir"
     mv "$work/$image" "$work/velvet-update.json" "$release_dir/"
     shasum -a 256 "$release_dir/$image" "$release_dir/velvet-update.json"

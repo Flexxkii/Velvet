@@ -44,7 +44,9 @@ struct PreviewInfo: Decodable {
     struct Episode: Decodable, Identifiable {
         let number, title, summary, path, artwork, length: String
         let progress: Double?
-        var id: String { number + " " + title }
+        var available: Bool? = nil
+        var reference: EpisodeReference { EpisodeReference(season: "", number: number, title: title) }
+        var id: String { path + "#" + reference.id }
     }
     var metadata: String { [year, maturity, length].filter { !$0.isEmpty }.joined(separator: "   ·   ") }
 }
@@ -54,17 +56,79 @@ struct CataloguePlayback {
     let profile: String
     let path: String
     let season: SeasonProgress?
+    var confirmed = true
+    var document: Int?
+    let token = UUID()
     let expires = ContinuousClock.now + .seconds(25)
 
+    static func pending(_ request: PreviewRequest) -> Self {
+        Self(id: request.item.id, profile: request.profile, path: "", season: nil, confirmed: false)
+    }
+
+    func matches(path: String, profile: String?, document: Int) -> Bool {
+        confirmed && self.path == path && self.profile == profile && NetflixURL.isWatchPath(path) &&
+            (self.document == nil || self.document == document) && ContinuousClock.now < expires
+    }
+
     var destination: URL? {
+        guard confirmed else { return nil }
         let item = SavedTitle(path: path, name: "Netflix")
         return item.valid && !item.catalogue ? item.url : nil
     }
 }
 
 extension PreviewInfo {
+    func selectedEpisode(_ id: String) -> Episode? {
+        let matches = episodes.filter { $0.id == id }
+        guard matches.count == 1, let episode = matches.first, episode.available != false else { return nil }
+        return episode
+    }
+
+    // A changed picker label can precede replacement of the old rows. Reject
+    // unchanged and partially replaced lists, even if they look stable.
+    func refreshed(after previous: PreviewInfo, choosing name: String) -> Bool {
+        guard season == name, !episodes.isEmpty else { return false }
+        let paths = Set(previous.episodes.map(\.path).filter { !$0.isEmpty })
+        let labels = Set(previous.episodes.map(\.reference.id))
+        let linkless = Set(previous.episodes.filter { $0.path.isEmpty }.map(\.reference.id))
+        return episodes.allSatisfy {
+            $0.path.isEmpty ? !labels.contains($0.reference.id) :
+                !paths.contains($0.path) && !linkless.contains($0.reference.id)
+        }
+    }
+
+    // Both the progress bar and saved season metadata require a unique match
+    // in both directions. Never infer a season from a matching title suffix.
+    func historyMatch(_ episode: Episode, for item: SavedTitle, titles: [RecentTitle]) -> RecentTitle? {
+        guard episode.available != false else { return nil }
+        let matches: [RecentTitle]
+        if !episode.path.isEmpty {
+            guard episodes.filter({ $0.path == episode.path }).count == 1 else { return nil }
+            matches = titles.filter { $0.id == episode.path }
+        } else {
+            guard !season.isEmpty, episode.reference.valid,
+                  episodes.filter({ $0.reference == episode.reference }).count == 1 else { return nil }
+            let full = [item.name, season, "E" + episode.number, episode.title].joined(separator: " · ")
+            let short = [item.name, "E" + episode.number, episode.title].joined(separator: " · ")
+            matches = titles.filter { title in
+                guard !episodes.contains(where: { $0.path == title.id }) else { return false }
+                if let known = title.seasonInfo {
+                    return known.name == season && (title.name == full || title.name == short)
+                }
+                return title.name == full
+            }
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func watchedFraction(_ episode: Episode, for item: SavedTitle, titles: [RecentTitle]) -> Double? {
+        guard let title = historyMatch(episode, for: item, titles: titles) else { return episode.progress }
+        return title.completed == true ? 1 : title.point.position / title.point.duration
+    }
+
     func progress(at index: Int, for item: SavedTitle, playing path: String) -> SeasonProgress {
         let next = episodes.dropFirst(index + 1).first.flatMap { ep -> SavedTitle? in
+            guard selectedEpisode(ep.id) != nil else { return nil }
             let name = [item.name, season, "E\(ep.number)", ep.title].filter { !$0.isEmpty }.joined(separator: " · ")
             var saved = SavedTitle(path: ep.path.isEmpty ? path : ep.path, name: String(name.prefix(512)),
                                    artwork: RecentTitle.imageURL(ep.artwork) ?? item.artwork)
@@ -76,10 +140,29 @@ extension PreviewInfo {
         return SeasonProgress(name: season, index: index + 1, total: episodes.count, next: next)
     }
 
-    func playback(request: PreviewRequest, path: String, episode: Episode?) -> CataloguePlayback {
-        let index = episodes.firstIndex { episode == nil ? $0.path == path : $0.id == episode?.id }
+    func playback(request: PreviewRequest, path: String, episode: Episode?,
+                  currentMenu: EpisodeReadout? = nil, document: Int? = nil) -> CataloguePlayback {
+        let pending = CataloguePlayback.pending(request)
+        guard NetflixURL.isWatchPath(path) else { return pending }
+        let index: Int?
+        if let episode {
+            guard let row = selectedEpisode(episode.id) else { return pending }
+            if row.path.isEmpty {
+                let reference = EpisodeReference(season: season, number: row.number, title: row.title)
+                guard document != nil,
+                      !episodes.contains(where: { $0.path == path }),
+                      episodes.filter({ $0.reference == row.reference }).count == 1,
+                      reference.confirmsCurrent(in: currentMenu, path: path) else { return pending }
+            } else if row.path != path { return pending }
+            index = episodes.firstIndex { $0.id == row.id }
+        } else {
+            guard canPlay, watchPath == path else { return pending }
+            let matches = episodes.indices.filter { episodes[$0].available != false && episodes[$0].path == path }
+            index = matches.count == 1 ? matches.first : nil
+        }
         return CataloguePlayback(id: request.item.id, profile: request.profile, path: path,
-                                 season: index.map { progress(at: $0, for: request.item, playing: path) })
+                                 season: index.map { progress(at: $0, for: request.item, playing: path) },
+                                 document: document)
     }
 }
 

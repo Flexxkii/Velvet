@@ -41,7 +41,8 @@ struct EpisodeReadoutTests {
             const clicks = [];
             document.querySelectorAll('[role="option"]').forEach(el => el.onclick = () => clicks.push(el.innerText));
             document.querySelector('select').onchange = () => {
-                panel.querySelector('[role="option"]').innerText = 'Dawn';
+                const titles = ['Dawn', 'Midday', 'Sunset', 'Midnight'];
+                panel.querySelectorAll('[role="option"]:not([hidden])').forEach((row, i) => row.innerText = titles[i]);
                 panel.querySelector('[aria-selected]').removeAttribute('aria-selected');
             };
             true

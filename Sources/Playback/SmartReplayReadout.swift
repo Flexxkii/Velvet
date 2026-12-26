@@ -3,7 +3,7 @@ package enum SmartReplayReadout {
     // The isolated-world marker binds all later work to this video and request.
     package static let start = #"""
         \#(PlayerReadout.player)
-        if (!video || blocked || video.ended || location.pathname !== expectedPath ||
+        if (!currentPlayer(expectedPath) || blocked || video.ended ||
             !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime) || video.currentTime < 1)
             return false;
         const repeating = typeof repeatSegment !== 'undefined' && repeatSegment;
@@ -24,7 +24,7 @@ package enum SmartReplayReadout {
         for (const kind of ['keydown', 'pointerdown', 'click'])
             window.addEventListener(kind, interrupt, {capture: true, signal: listener.signal});
         const current = () => !listener.signal.aborted && !replay.interrupted && video.velvetReplay === replay &&
-            video.isConnected && visible(video) && location.pathname === expectedPath &&
+            currentPlayer(expectedPath) &&
             !video.error && !video.ended && !playerObstructed();
         const ready = async (test, timeout = 4000) => {
             const deadline = performance.now() + timeout;
@@ -33,21 +33,20 @@ package enum SmartReplayReadout {
             return current() && test();
         };
         try {
-            \#(PlayerReadout.stepSeek)
-            // Match the native scrubber. Give the player first chance to load
-            // the segment. Never apply a second relative skip after a delay.
-            const seek = async (seconds, length, fallback) => {
-                \#(PlayerReadout.sceneSeek)
-            };
+            \#(PlayerReadout.seekPosition)
+            const length = video.duration;
             const reached = () => !video.seeking && Math.abs(video.currentTime - start) < 2 &&
                 video.currentTime < end - 0.25;
-            const requested = await seek(start, video.duration, false);
+            const requested = await seekPosition(start, length, {replayToken});
             if (!current() || requested === 'interrupted') return false;
-            if (!await ready(reached, requested === true ? 1500 : 350)) {
+            if (requested !== true) return 'timeline';
+            if (!await ready(reached, 1500)) {
                 if (!current()) return false;
                 if (!video.seeking && (repeating || video.currentTime >= end - 0.25)) {
-                    const buffered = await seek(start, video.duration, true);
-                    if (buffered !== true && requested !== true && !await stepSeek(start, current)) return 'timeline';
+                    // A confirmed request can be slow to settle. Retry only
+                    // inside the buffer, never with a second series of skips.
+                    const buffered = await seekPosition(start, length, {replayToken, fallback:true});
+                    if (buffered === 'interrupted' || !current()) return false;
                 }
                 if (!await ready(reached)) return 'position';
             }
@@ -69,7 +68,7 @@ package enum SmartReplayReadout {
             return {start, end, captions: result || 'unavailable'};
         } finally {
             listener.abort();
-            if (video.velvetReplay === replay && !replay.started && !replay.temporary) delete video.velvetReplay;
+            if (video.velvetReplay === replay && !replay.started && !replay.captions) delete video.velvetReplay;
         }
         """#
 
@@ -84,7 +83,7 @@ package enum SmartReplayReadout {
         };
         let result;
         try {
-            if (!replay.temporary) return 'changed';
+            if (!replay.captions) return 'changed';
             result = await restore('replayEnd');
             return result;
         } finally {

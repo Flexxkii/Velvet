@@ -2,7 +2,7 @@ package enum PlayerReadout {
     // Shared by measurements and explicit transport commands. Never target a
     // catalogue preview, an offscreen preload or controls on a different site.
     package static let player = #"""
-        if (location.origin !== 'https://www.netflix.com' || !/^\/watch\/\d+$/.test(location.pathname)) return {};
+        if (location.origin !== 'https://www.netflix.com' || !/^\/watch\/\d{1,16}$/.test(location.pathname)) return {};
         function visible(element) {
             const rect = element.getBoundingClientRect();
             if (!rect.width || !rect.height || rect.right <= 0 || rect.bottom <= 0 ||
@@ -13,35 +13,47 @@ package enum PlayerReadout {
             }
             return true;
         }
-        const route = window.velvetWatchRoute?.destination === location.href ? window.velvetWatchRoute : null;
+        const playerRoute = () => window.velvetWatchRoute?.destination === location.href ? window.velvetWatchRoute : null;
+        const route = playerRoute();
         if (route && !route.mounted()) return {};
-        const candidates = [...document.querySelectorAll('video')].filter(v =>
+        const playerVideos = () => [...document.querySelectorAll('video')].filter(v =>
             v instanceof HTMLVideoElement && !route?.previews.has(v) && visible(v));
+        const candidates = playerVideos();
         const video = candidates.find(v => v.videoWidth && v.videoHeight);
         const pending = !video && candidates.find(v => !v.paused || v.networkState === HTMLMediaElement.NETWORK_LOADING);
         const skipButton = forward => document.querySelector(forward
             ? '[data-uia="control-forward10"],button[aria-label="Seek forward" i]'
             : '[data-uia="control-back10"],button[aria-label="Seek back" i]');
         const playerObstructed = () => [...document.querySelectorAll(
-            '[role="dialog"],[role="alertdialog"],[data-uia="player-error"],' +
+            'dialog[open],[role="dialog"],[role="alertdialog"],[data-uia="player-error"],' +
             'input[type="email"],input[name="email" i],input[type="password"],input[autocomplete~="username"],' +
-            'input[autocomplete~="current-password"],form[action*="/login"],[data-uia="login-form"],' +
+            'input[autocomplete~="current-password"],input[autocomplete~="one-time-code"],form[action*="/login"],[data-uia="login-form"],' +
             '.profiles-gate-container,[data-uia="profiles-gate"],[data-uia="profile-gate"],' +
             '[data-uia="profile-gate-container"],[data-uia="profiles-gate-container"]'
         )].some(visible);
-        const blocked = video?.seeking || video?.error || pending?.error || playerObstructed();
+        const playerDisabled = element => !!element?.closest(':disabled,[disabled],[aria-disabled="true" i],[inert]');
+        const blocked = video?.seeking || video?.error || pending?.error || playerDisabled(video) || playerObstructed();
+        const playerDocument = document;
+        const currentPlayer = path => {
+            if (!video || document !== playerDocument || video.ownerDocument !== document || !video.isConnected ||
+                location.pathname !== path || playerDisabled(video) || playerRoute() !== route ||
+                (route && !route.mounted())) return false;
+            const active = playerVideos().filter(v => v.videoWidth && v.videoHeight);
+            return active.length === 1 && active[0] === video;
+        };
         """#
 
     // Commands share one implementation for the menu, media keys, keyboard and Mini Player.
     static let perform = #"""
-        if (!video || location.pathname !== expectedPath) return false;
+        if (!currentPlayer(expectedPath)) return false;
         if (action === 'forward' || action === 'backward') {
-            if (blocked || !Number.isFinite(video.duration)) return false;
+            if (blocked || video.ended || video.error || video.seeking || playerObstructed() ||
+                !Number.isFinite(video.duration)) return false;
             const forward = action === 'forward';
             // A direct currentTime jump outside the current segment can leave
             // Netflix waiting for a decoder. Let its player request the segment.
             const skip = skipButton(forward);
-            if (skip?.disabled || skip?.getAttribute('aria-disabled') === 'true') return false;
+            if (playerDisabled(skip)) return false;
             if (skip && visible(skip)) {
                 skip.click();
             } else {
@@ -50,11 +62,17 @@ package enum PlayerReadout {
                 const key = forward ? 'ArrowRight' : 'ArrowLeft';
                 const keyCode = forward ? 39 : 37;
                 const event = {key, code:key, keyCode, which:keyCode, view:window, bubbles:true, cancelable:true};
+                const operation = document.velvetSceneSeek?.signal.aborted ? null : document.velvetSceneSeek;
                 video.dispatchEvent(new KeyboardEvent('keydown', event));
+                if (operation?.signal.aborted || !currentPlayer(expectedPath) || playerObstructed() ||
+                    playerDisabled(skipButton(forward))) return false;
                 video.dispatchEvent(new KeyboardEvent('keyup', event));
             }
             return true;
         }
+        // A pause may still silence media behind a dialog. Never start or
+        // adjust playback there.
+        if (blocked && action !== 'pause' && !(action === 'toggle' && !video.paused)) return false;
         if (action === 'mute') {
             video.muted = !video.muted;
             return true;
@@ -69,23 +87,22 @@ package enum PlayerReadout {
         if (play !== video.paused) return true;
         const button = document.querySelector(play ? '[data-uia="control-play-pause-play"]'
                                                     : '[data-uia="control-play-pause-pause"]');
-        const disabled = button?.disabled || button?.getAttribute('aria-disabled') === 'true';
-        if (play && (blocked || disabled)) return false;
-        if (button && visible(button) && !disabled && !blocked) button.click();
+        if (playerDisabled(button)) return false;
+        if (button && visible(button) && !blocked) button.click();
         else if (play) await video.play();
         else video.pause();
         return true;
         """#
 
-    // A streaming player can evict the segment behind the playhead. If
-    // there's no usable time slider, let Netflix's transport fetch that
-    // segment and only fine-tune the position inside confirmed buffered data.
+    // The calling seek owns fallback eligibility and cancellation. Recheck
+    // them on every poll, including the final buffered adjustment.
     static let stepSeek = #"""
         const stepSeek = async (target, valid) => {
-            const allowed = () => valid() && video.isConnected && visible(video) && !video.error &&
-                !video.ended && location.pathname === expectedPath && !playerObstructed();
+            const duration = video.duration;
+            const allowed = () => valid() && currentPlayer(expectedPath) && !video.error &&
+                !video.ended && video.duration === duration && !playerObstructed();
             const buffered = () => {
-                if (video.seeking) return false;
+                if (!allowed() || video.seeking || playerDisabled(skipButton(target > video.currentTime))) return false;
                 for (let i = 0; i < video.buffered.length; i++) {
                     if (video.buffered.start(i) <= target && target < video.buffered.end(i)) {
                         video.currentTime = target;
@@ -124,29 +141,12 @@ package enum PlayerReadout {
         """#
 
     static let relativeSeek = #"""
-        \#(stepSeek)
+        \#(seekPosition)
         const seekRelative = async delta => {
             if (!video || blocked || video.ended || location.pathname !== expectedPath ||
                 !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime)) return false;
-            const skip = skipButton(delta > 0);
-            if (skip && visible(skip) && skip.closest(':disabled,[disabled],[aria-disabled="true"],[inert]')) return false;
             const target = Math.max(0, Math.min(video.currentTime + delta, video.duration - 0.01));
-            const seek = async (seconds, length, fallback) => {
-                \#(sceneSeek)
-            };
-            for (let i = 0; i < video.buffered.length; i++) {
-                if (video.buffered.start(i) <= target && target < video.buffered.end(i))
-                    return await seek(target, video.duration, true);
-            }
-            const result = await seek(target, video.duration, false);
-            if (result !== false) return result;
-            const listener = new AbortController();
-            for (const kind of ['keydown', 'pointerdown', 'click'])
-                window.addEventListener(kind, e => { if (e.isTrusted) listener.abort(); },
-                                        {capture:true, signal:listener.signal});
-            try {
-                return await stepSeek(target, () => !listener.signal.aborted);
-            } finally { listener.abort(); }
+            return await seekPosition(target, video.duration, {forward: delta > 0});
         };
         """#
 
@@ -154,11 +154,11 @@ package enum PlayerReadout {
     // A gap or a buffer edge needs Netflix's normal segment selection.
     private static let bufferedSkip = #"""
         if ((action === 'forward' || action === 'backward') && video && !blocked &&
-            location.pathname === expectedPath && !video.ended && Number.isFinite(video.duration) &&
+            currentPlayer(expectedPath) && !video.ended && Number.isFinite(video.duration) &&
             video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
             const forward = action === 'forward';
             const skip = skipButton(forward);
-            if (skip?.closest(':disabled,[disabled],[aria-disabled="true"],[inert]')) return false;
+            if (playerDisabled(skip)) return false;
             const from = video.currentTime;
             const to = from + (forward ? 10 : -10);
             const covers = (ranges, margin) => {
@@ -177,8 +177,10 @@ package enum PlayerReadout {
 
     package static let transport = #"""
         \#(player)
-        if ((action === 'backward' || action === 'forward') && location.pathname === expectedPath)
-            video?.velvetSceneSeek?.abort();
+        if ((action === 'backward' || action === 'forward') && location.pathname === expectedPath) {
+            document.velvetSceneSeek?.abort();
+            if (video?.velvetReplay) video.velvetReplay.interrupted = true;
+        }
         if ((action === 'backward' || action === 'forward') &&
             typeof interval === 'number' && [5,15,30].includes(interval)) {
             \#(relativeSeek)
@@ -192,7 +194,7 @@ package enum PlayerReadout {
     // a matching running time and an already buffered segment.
     package static let restore = #"""
         \#(player)
-        if (!video || blocked || video.ended || location.pathname !== expectedPath ||
+        if (!currentPlayer(expectedPath) || blocked || video.ended || document.velvetSceneSeek ||
             !Number.isFinite(video.duration) || Math.abs(video.duration - length) > 2 ||
             !Number.isFinite(seconds) || seconds < 5 || seconds >= video.duration ||
             Math.abs(video.currentTime - seconds) < 5 || (onlyAtStart && video.currentTime > 5)) return false;
@@ -211,7 +213,7 @@ package enum PlayerReadout {
         (() => {
             if (location.origin !== 'https://www.netflix.com') return;
             window.addEventListener('keydown', event => {
-                if (!/^\/watch\/\d+$/.test(location.pathname) || event.defaultPrevented ||
+                if (!/^\/watch\/\d{1,16}$/.test(location.pathname) || event.defaultPrevented ||
                     event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.isComposing) return;
                 const target = event.target;
                 if (target?.isContentEditable || target?.closest?.(
@@ -223,15 +225,18 @@ package enum PlayerReadout {
                 const expectedPath = location.pathname;
                 const run = async () => {
                     \#(player)
-                    if (!video || blocked) return;
+                    if (!currentPlayer(expectedPath) || blocked) return;
                     if (action === 'backward' || action === 'forward') {
                         const skip = skipButton(action === 'forward');
                         if (!skip || !visible(skip)) return; // Route the actual arrow key to Netflix when controls fade.
-                        if (event.isTrusted) video.velvetSceneSeek?.abort();
+                        if (event.isTrusted) {
+                            document.velvetSceneSeek?.abort();
+                            if (video.velvetReplay) video.velvetReplay.interrupted = true;
+                        }
                     }
                     if (action === 'fullscreen') {
                         const button = document.querySelector('[data-uia^="control-fullscreen"]');
-                        if (!button || button.disabled) return; // Netflix handles F when its controls are hidden.
+                        if (!button || !visible(button) || playerDisabled(button)) return;
                         event.preventDefault();
                         event.stopImmediatePropagation();
                         if (!event.repeat) button.click();
@@ -261,6 +266,13 @@ package enum PlayerReadout {
             }
             if (\#(includeSession)) {
                 if (video) {
+                    // This counter belongs to one isolated WebKit document.
+                    // Distinguish a replacement element from a seek in the same video.
+                    if (video.velvetGeneration === undefined) {
+                        document.velvetVideoGeneration = (document.velvetVideoGeneration || 0) + 1;
+                        video.velvetGeneration = document.velvetVideoGeneration;
+                    }
+                    result.videoGeneration = String(video.velvetGeneration);
                     // Track short seeks between polls in the isolated world.
                     // The counter and its listener live only as long as this video.
                     if (video.velvetSeekSequence === undefined) {

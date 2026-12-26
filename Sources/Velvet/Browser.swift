@@ -30,6 +30,12 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             if library != nil && NetflixURL.isPlayer(oldValue) != isPlayer {
                 webView.setAllMediaPlaybackSuspended(accessLocked || !isPlayer, completionHandler: nil)
             }
+            if !loading && failure == nil { recovery.historyChanged(url) }
+            if url != oldValue { fullscreenHandoff = nil }
+            if let route = catalogueReturn, route.player == oldValue, route.catalogue == url,
+               checkingReturnTo == nil, !loading {
+                checkBackNavigation(from: route.player, to: route.catalogue)
+            }
             if url != catalogueReturn?.player { catalogueReturn = nil }
             if NetflixURL.isPlayer(oldValue), !isPlayer { returnSection = nil }
             if NetflixURL.isPlayer(oldValue), NetflixURL.isPlayer(url), oldValue?.path != url?.path {
@@ -54,23 +60,27 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
                 fullscreenCatalogue = nil
             }
             if fullscreenState == .notInFullscreen {
-                let handoff = fullscreenHandoff
+                completeFullscreenExit()
+            } else if fullscreenState == .enteringFullscreen {
                 fullscreenHandoff = nil
-                handoff?()
             }
         }
     }
     @Published private(set) var fullscreenCatalogue: FullScreenCatalogue? {
         willSet { fullscreenCatalogue?.stop() }
     }
-    private var fullscreenHandoff: (() -> Void)?
+    private var fullscreenHandoff: FullscreenHandoff?
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var failure: String?
-    private var retryURL = home
+    private var recovery = NavigationRecovery()
+    var failedNetworkLoad: Bool { failure != nil && recovery.networkFailure }
+    private var retryURL: URL { recovery.retryURL }
     private var pendingPosition: (point: ResumePoint, onlyAtStart: Bool, document: Int)?
     private var seekAttempts = 0
-    @Published var sheet: AppSheet?
+    @Published var sheet: AppSheet? {
+        didSet { if sheet != nil { fullscreenHandoff = nil } }
+    }
     @Published private(set) var library: LibrarySection?
     private(set) var transportPaused = false
     private var wasPlaying = false
@@ -124,9 +134,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func cancelTimelineReveal() {
-        guard let scene = pendingScene, scene.sent, scene.document == document else { return }
+        guard isPlayer, let path = url?.path, webView.url?.path == path else { return }
         webView.callAsyncJavaScript(PlayerReadout.cancelSceneSeek,
-            arguments: ["expectedPath": scene.item.id], in: nil, in: .defaultClient, completionHandler: nil)
+            arguments: ["expectedPath": path], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func observeTransport(_ reading: Reading) {
@@ -135,8 +145,9 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         if reading.playingVideo, catalogueReturn?.player == url {
             catalogueReturn?.played = true
         }
-        if reading.playingVideo != wasPlaying {
-            wasPlaying = reading.playingVideo
+        let active = reading.playingVideo || reading.state == "Buffering"
+        if active != wasPlaying {
+            wasPlaying = active
             if wasPlaying { transportPaused = false }
         }
     }
@@ -271,19 +282,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     // Let WebKit finish returning the live player before navigating to a title
     // explicitly confirmed in the other window. A normal exit never reloads it.
     func exitPlayerFullscreen(playing destination: URL? = nil) {
-        guard !accessLocked, fullscreenState == .inFullscreen, sheet == nil else { return }
-        fullscreenHandoff = nil
-        if let destination, destination.path != url?.path {
+        guard !accessLocked, fullscreenState == .inFullscreen, sheet == nil, let url else { return }
+        if let destination {
             guard canShowEpisodes, NetflixURL.isPlayer(destination) else { return }
-            let deadline = ContinuousClock.now + .seconds(5)
-            fullscreenHandoff = { [weak self, document, url] in
-                guard let self, .now < deadline, self.canShowInfo, !self.loading, self.sheet == nil,
-                      let window = self.webView.controls?.window, self.webView.window === window,
-                      self.document == document,
-                      self.url == url, self.webView.url == url else { return }
-                self.startPlayback(at: destination)
-            }
         }
+        let exit = FullscreenHandoff(source: url, document: document,
+                                      destination: destination?.path == url.path ? nil : destination,
+                                      deadline: .now + .seconds(5))
+        fullscreenHandoff = exit
         // Ask the page to exit normally. Closing all media presentations
         // can report completion while the view is still in WebKit's window.
         webView.callAsyncJavaScript("""
@@ -291,10 +297,35 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             await document.exitFullscreen();
             return true;
             """, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.fullscreenState == .inFullscreen,
+            guard let self, self.fullscreenHandoff?.id == exit.id, self.fullscreenState == .inFullscreen,
                   (try? result.get() as? Bool) != true else { return }
             self.fullscreenHandoff = nil
             self.webView.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    // The fullscreen notification can precede WebKit reattaching the player.
+    // Retry only that attachment, and never an obsolete navigation.
+    private func completeFullscreenExit() {
+        guard let exit = fullscreenHandoff else { return }
+        Task { [weak self] in
+            while let self, self.fullscreenHandoff?.id == exit.id {
+                guard self.canShowInfo, !self.loading, self.sheet == nil, self.webView.url == self.url else {
+                    self.fullscreenHandoff = nil
+                    return
+                }
+                let window = self.webView.controls?.window
+                let result = exit.outcome(document: self.document, url: self.url,
+                                          attached: window != nil && self.webView.window === window)
+                if result == .wait {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    continue
+                }
+                self.fullscreenHandoff = nil
+                if case .play(let destination) = result { self.startPlayback(at: destination) }
+                if result == .timeout { self.showNotice("The player is still returning. Choose the title again.") }
+                return
+            }
         }
     }
 
@@ -340,6 +371,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func prepareNavigation(to destination: URL) {
+        fullscreenHandoff = nil
         openingPlayer = nil
         catalogueReturn = nil
         // Stop an outgoing autoplay preview before releasing the catalogue's
@@ -407,18 +439,36 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             if followed {
                 do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
             }
-            let returned = canReturn && webView.url == target
-            if returned {
-                let showingPlayer = try? await webView.callAsyncJavaScript(CatalogueChrome.playerStillVisible,
-                    arguments: ["source": source.absoluteString, "destination": target.absoluteString],
-                    in: nil, contentWorld: .defaultClient) as? Bool
-                guard showingPlayer == true else { return }
+            if canReturn && webView.url == target {
+                await self?.reloadStuckPlayer(from: source, to: target, document: document)
+                return
             }
-            guard !Task.isCancelled, let self, self.document == document, self.url == (returned ? target : source),
-                  webView.url == self.url, !webView.isLoading, self.failure == nil, self.library == nil,
+            guard !Task.isCancelled, let self, self.document == document, self.url == source,
+                  webView.url == source, !webView.isLoading, self.failure == nil, self.library == nil,
                   self.sheet == nil, !self.accessLocked else { return }
-            if returned { webView.reload() } else { self.load(target) }
+            self.load(target)
         }
+    }
+
+    private func checkBackNavigation(from source: URL, to target: URL) {
+        catalogueSwitch = Task { [weak self, document] in
+            defer { if !Task.isCancelled { self?.catalogueSwitch = nil } }
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            await self?.reloadStuckPlayer(from: source, to: target, document: document)
+        }
+        checkingReturnTo = target
+    }
+
+    private func reloadStuckPlayer(from source: URL, to target: URL, document: Int) async {
+        func stillReturning() -> Bool {
+            !Task.isCancelled && self.document == document && url == target && webView.url == target &&
+                !webView.isLoading && failure == nil && library == nil && sheet == nil && !accessLocked
+        }
+        guard stillReturning() else { return }
+        let showingPlayer = try? await webView.callAsyncJavaScript(CatalogueChrome.playerStillVisible,
+            arguments: ["source": source.absoluteString, "destination": target.absoluteString],
+            in: nil, contentWorld: .defaultClient) as? Bool
+        if showingPlayer == true && stillReturning() { webView.reload() }
     }
 
     var hasReturnSection: Bool { returnSection != nil && isPlayer }
@@ -498,7 +548,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
                 self.cancelPlayerOpening()
                 return
             }
-            self.retryURL = destination
+            self.recovery.historyChanged(destination)
             guard route == "player" || route == "gated" else {
                 // Reload the pushed entry so Back still returns to Browse.
                 self.webView.reload()
@@ -531,7 +581,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func open(scene: SceneBookmark) {
-        guard scene.item.point.valid else { return }
+        guard !accessLocked, scene.item.point.valid else { return }
+        replay?.interruptStart()
         let samePlayer = isPlayer && !loading && failure == nil && url?.path == scene.item.id
         if samePlayer { cancelTimelineReveal(); closeLibrary() } else { load(scene.item.url) }
         pendingPosition = nil
@@ -626,14 +677,16 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         return true
     }
 
-    func retry(at point: ResumePoint?) {
+    func retry(at point: ResumePoint?, resumePlayback: Bool = true) {
         let path = requestedPath
         let scene = pendingScene.flatMap { $0.item.id == path ? $0 : nil }
         let resume = pendingPosition.flatMap { $0.point.path == path ? $0 : nil }
-        let shouldStart = requestedPlay?.path == path && !transportPaused
+        let allowPlayback = resumePlayback && !transportPaused
+        let shouldStart = requestedPlay?.path == path
         let restore = point.flatMap { $0.path == path && $0.valid ? $0 : nil }
         pendingPosition = nil
         pendingScene = nil
+        requestedPlay = nil
         reload()
         if let scene {
             pendingScene = SceneRequest(item: scene.item, document: document + 1, label: scene.label)
@@ -643,7 +696,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             pendingScene = SceneRequest(item: RecentTitle(name: "", point: restore), document: document + 1,
                                         label: "Resumed")
         }
-        if let path, shouldStart || restore != nil {
+        if let path, allowPlayback, shouldStart || restore != nil {
             requestedPlay = (path, document + 1, .now + .seconds(18))
         }
     }
@@ -681,7 +734,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
         guard !accessLocked, library == nil || embeddedPlayer, isPlayer, failure == nil, let url, webView.url?.path == url.path else { return }
         if command == .pause || command == .toggle || command == .play {
             transportPaused = command == .pause || (command == .toggle && wasPlaying)
-            if transportPaused { requestedPlay = nil; replay?.interruptStart() }
+            requestedPlay = nil
+            if transportPaused { replay?.interruptStart() }
         }
         if command == .backward || command == .forward { replay?.interruptStart(); pendingPosition = nil; pendingScene = nil }
         webView.callAsyncJavaScript(PlayerReadout.transport,
@@ -710,7 +764,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
             view.load(action.request)
             return
         }
-        retryURL = destination
+        recovery.request(destination)
         decisionHandler(.allow)
     }
 
@@ -729,6 +783,7 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     // A new document needs its own sheet. History changes inside the same
     // document are handled by CinemaWindow's URL observation.
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+        guard let navigation, recovery.commit(navigation, url: view.url) else { return }
         document += 1
         episodeSelection = nil
         transportPaused = false
@@ -747,7 +802,14 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
                                    in: nil, in: .defaultClient, completionHandler: nil)
     }
 
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        if let navigation { recovery.finish(navigation, url: view.url) }
+    }
+
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard let navigation else { return }
+        recovery.start(navigation)
+        fullscreenHandoff = nil
         openingPlayer = nil
         catalogueReturn = nil
         catalogueSwitch = nil
@@ -767,7 +829,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: any Error) {
-        if (error as NSError).code != NSURLErrorCancelled { failure = Self.message(for: error) }
+        guard let navigation, recovery.fail(navigation, error: error) else { return }
+        failure = Self.message(for: error)
     }
 
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
@@ -775,6 +838,8 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        recovery.terminated()
+        fullscreenHandoff = nil
         failure = "The player stopped responding. Reload to continue."
     }
 }
@@ -829,7 +894,7 @@ final class CinemaWebView: WKWebView {
 }
 
 struct PlayerView: NSViewRepresentable {
-    let browser: Browser
+    @ObservedObject var browser: Browser
     let controls: WindowControls
 
     func makeNSView(context: Context) -> NSView {
@@ -846,5 +911,15 @@ struct PlayerView: NSViewRepresentable {
         return container
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        let covered = browser.accessLocked || (browser.library != nil && !browser.embeddedPlayer)
+        let returning = view.isHidden && !covered && browser.library == nil
+        view.setAccessibilityHidden(covered || browser.fullscreenCatalogue != nil)
+        browser.webView.setAccessibilityHidden(covered)
+        view.isHidden = covered
+        if returning, browser.sheet == nil, let window = view.window, window.isKeyWindow,
+           window.firstResponder == nil || window.firstResponder === window {
+            window.makeFirstResponder(browser.webView)
+        }
+    }
 }

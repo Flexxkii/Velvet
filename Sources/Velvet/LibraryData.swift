@@ -26,12 +26,20 @@ struct SavedTitle: Codable, Equatable, Identifiable {
     }
 
     var valid: Bool {
-        (path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil ||
+        (NetflixURL.isWatchPath(path) ||
          (episode == nil && path.wholeMatch(of: /\/title\/[0-9]{1,16}/) != nil)) &&
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 512 &&
         (episode?.valid ?? true) &&
         (duration.map { $0.isFinite && $0 > 0 && $0 <= 604_800 } ?? true) &&
         (artwork == nil || RecentTitle.imageURL(artwork?.absoluteString) != nil)
+    }
+
+    // Older exports prefixed the original UTF-8 length, before normalization.
+    // Check their original keys so migration cannot hide a duplicate or bad item.
+    fileprivate var legacyID: String {
+        guard let episode else { return path }
+        return path + "#" + [episode.season, episode.number, episode.title]
+            .map { "\($0.utf8.count):\($0)" }.joined()
     }
 }
 
@@ -45,6 +53,16 @@ struct PersonalLibrary: Codable, Equatable {
     var queue: [SavedTitle] = []
     var favourites: [SavedTitle] = []
     var collections: [TitleCollection] = []
+
+    mutating func normalizeLegacyEpisodes() {
+        func keepFirst(_ items: inout [SavedTitle]) {
+            var seen = Set<String>()
+            items.removeAll { $0.episode != nil && !seen.insert($0.id).inserted }
+        }
+        keepFirst(&queue)
+        keepFirst(&favourites)
+        for index in collections.indices { keepFirst(&collections[index].items) }
+    }
 
     func next(after path: String) -> SavedTitle? { queue.first { $0.id != path } }
 
@@ -124,9 +142,10 @@ struct LibraryArchive: Equatable, Codable {
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= maxBytes else { throw LibraryError.tooLarge }
-        guard let value = try? JSONDecoder().decode(Self.self, from: data) else { throw LibraryError.invalid }
+        guard var value = try? JSONDecoder().decode(Self.self, from: data) else { throw LibraryError.invalid }
         try value.checkImportLimits()
-        try value.validate()
+        try value.validate(legacyIDs: true)
+        value.personal.normalizeLegacyEpisodes()
         return value
     }
 
@@ -141,7 +160,7 @@ struct LibraryArchive: Equatable, Codable {
         guard total <= 5_000 else { throw LibraryError.tooManyEntries }
     }
 
-    private func validate() throws {
+    private func validate(legacyIDs: Bool = false) throws {
         func unique<T: Identifiable>(_ list: [T]) -> Bool { Set(list.map(\.id)).count == list.count }
         func valid(_ item: RecentTitle) -> Bool { item.point.valid && SavedTitle(item).valid && (item.seasonInfo?.valid ?? true) }
         guard version == 1, titles.count <= 20, unique(titles), titles.allSatisfy(valid),
@@ -149,9 +168,12 @@ struct LibraryArchive: Equatable, Codable {
                   valid($0.item) && !$0.name.isEmpty && $0.name.count <= 120 &&
                   ($0.folder?.count ?? 0) <= 80 && ($0.notes?.count ?? 0) <= 2000
               }), unique(personal.collections),
-              personal.collections.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 80 }),
+              personal.collections.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.name.count <= 80 }),
               ([personal.queue, personal.favourites] + personal.collections.map(\.items))
-                .allSatisfy({ unique($0) && $0.allSatisfy(\.valid) })
+                .allSatisfy({ items in
+                    items.allSatisfy(\.valid) &&
+                        (legacyIDs ? Set(items.map(\.legacyID)).count == items.count : unique(items))
+                })
         else { throw LibraryError.invalid }
     }
 
@@ -165,7 +187,7 @@ struct LibraryArchive: Equatable, Codable {
 
     enum Change {
         case merge(LibraryArchive)
-        case restore(Data, profile: String)
+        case restore(LibraryArchive)
 
         @concurrent func prepare(current: LibraryArchive, historyEnabled: Bool) async throws -> LibraryArchive? {
             try Task.checkCancellation()
@@ -176,11 +198,11 @@ struct LibraryArchive: Equatable, Codable {
                 try incoming.checkImportLimits()
                 result.merge(incoming, historyEnabled: historyEnabled)
                 try result.checkImportLimits()
-            case .restore(let data, let key):
-                let backups = try JSONDecoder().decode([String: [LibraryArchive]].self, from: data)
-                guard let backup = backups[key]?.first else { throw LibraryError.invalid }
+            case .restore(let backup):
                 result = backup
                 if !historyEnabled { result.titles = [] }
+                try result.validate(legacyIDs: true)
+                result.personal.normalizeLegacyEpisodes()
             }
             guard result != current else { return nil }
             _ = try result.exportData()
@@ -203,10 +225,21 @@ struct LibraryArchive: Equatable, Codable {
         append(incoming.personal.favourites, to: &personal.favourites)
         var indices: [UUID: Int] = [:]
         for (index, group) in personal.collections.enumerated() { indices[group.id] = index }
-        for group in incoming.personal.collections {
+        for var group in incoming.personal.collections {
             if let index = indices[group.id] {
                 append(group.items, to: &personal.collections[index].items)
             } else {
+                let base = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                group.name = base
+                var number = 2
+                while personal.collections.contains(where: {
+                    $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .localizedCaseInsensitiveCompare(group.name) == .orderedSame
+                }) {
+                    let suffix = " (\(number))"
+                    group.name = String(base.prefix(80 - suffix.count)) + suffix
+                    number += 1
+                }
                 indices[group.id] = personal.collections.count
                 personal.collections.append(group)
             }

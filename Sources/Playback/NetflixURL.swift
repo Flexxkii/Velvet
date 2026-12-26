@@ -14,7 +14,7 @@ public enum NetflixURL {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: text), allows(url),
               ["netflix.com", "www.netflix.com"].contains(url.host?.lowercased()) else { return nil }
-        var parts = url.path.split(separator: "/")
+        var parts = url.path(percentEncoded: true).dropFirst().split(separator: "/", omittingEmptySubsequences: false)
         if parts.count == 3, parts[0].wholeMatch(of: /[a-zA-Z]{2}(-[a-zA-Z]{2})?/) != nil {
             parts.removeFirst()
         }
@@ -28,13 +28,21 @@ public enum NetflixURL {
             kind = "title"
             identifier = value
         } else { return nil }
-        guard identifier.wholeMatch(of: /[0-9]{1,16}/) != nil else { return nil }
+        guard validIdentifier(identifier[...]) else { return nil }
         return URL(string: "https://www.netflix.com/\(kind)/\(identifier)")
     }
 
     public static func isPlayer(_ url: URL?) -> Bool {
         guard let url, allows(url), url.host == "www.netflix.com" else { return false }
-        let parts = url.pathComponents
-        return parts.count == 3 && parts[1] == "watch" && UInt64(parts[2]) != nil
+        return isWatchPath(url.path(percentEncoded: true))
+    }
+
+    package static func isWatchPath(_ path: String) -> Bool {
+        let prefix = "/watch/"
+        return path.hasPrefix(prefix) && validIdentifier(path.dropFirst(prefix.count))
+    }
+
+    private static func validIdentifier(_ identifier: Substring) -> Bool {
+        identifier.wholeMatch(of: /[0-9]{1,16}/) != nil
     }
 }

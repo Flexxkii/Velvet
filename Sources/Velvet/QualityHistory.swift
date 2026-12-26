@@ -39,6 +39,7 @@ struct Reading: Equatable {
     let state: String?
     let playingVideo: Bool
     let seeking: Bool
+    let videoGeneration: UInt64?
     let seekSequence: UInt64?
     let unknownLayout: Bool
     let title: String?
@@ -63,6 +64,7 @@ struct Reading: Equatable {
         }
         playingVideo = data["state"] == "Playing"
         seeking = data["seeking"] != nil
+        videoGeneration = data["videoGeneration"].flatMap(UInt64.init)
         seekSequence = data["seekSequence"].flatMap(UInt64.init)
         unknownLayout = data["unknownLayout"] == "1"
         let label = data["title"]?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
@@ -206,7 +208,7 @@ struct QualityHistory: Equatable {
     private(set) var timeTo4K: TimeInterval?
     private(set) var rebufferCount = 0
     private(set) var rebufferDuration: TimeInterval = 0
-    private(set) var resolutionChanges = 0
+    var resolutionChanges: Int { diagnostics.resolutionChanges }
     private(set) var resolutions: [String] = []
     private(set) var peakVideoKbps: Int?
     private var bitrateSum = 0.0
@@ -251,24 +253,26 @@ struct QualityHistory: Equatable {
         let previous = lastObservation ?? now
         guard now.isFinite, now >= previous else { return }
         lastObservation = now
-        switch phase {
-        case .starting: startupDuration += now - previous
-        case .rebuffering: rebufferDuration += now - previous
-        case .playing: playingDuration += now - previous
-        case .inactive: break
-        }
 
-        // A seek can finish between polls and still leave a buffering sample.
-        // Classify that interval before recording a rebuffer or stability check.
-        let continuous = reading != nil && timeline.last?.time == previous && now - previous <= 2.5
+        // A seek can finish between polls. Use the same verdict for elapsed
+        // playback, buffering, stability and the width alert baseline.
+        let elapsed = now - previous
         let result = reading.map {
             diagnostics.observe($0, window: window, playing: state == "Playing" && !blocked && !$0.seeking,
-                                interval: continuous ? now - previous : nil)
+                                interval: timeline.last?.time == previous ? elapsed : nil)
         }
-        let comparable = continuous && result?.seek != true
+        // State-only observations have no video counters to compare.
+        let comparable = result?.interval == .continuous
+        let countTime = reading == nil || comparable
+        switch phase {
+        case .starting: startupDuration += elapsed
+        case .rebuffering: if countTime { rebufferDuration += elapsed }
+        case .playing: if countTime { playingDuration += elapsed }
+        case .inactive: break
+        }
         if !comparable { dropMonitor = QualityDropMonitor() }
         if blocked || reading?.seeking == true || state == "Paused" || state == "Ended" || state == "Stopped" ||
-            (state == "Buffering" && result?.seek == true) {
+            (state == "Buffering" && !countTime && timeToFirstPlayback != nil) {
             phase = .inactive
         } else if state == "Playing" {
             if timeToFirstPlayback == nil { timeToFirstPlayback = startupDuration }
@@ -296,7 +300,6 @@ struct QualityHistory: Equatable {
             if reading.stats?.isDolbyVision == true { confirmedDolbyVision = true }
             if let resolution, resolutions.last != resolution {
                 if let width = reading.width { peakWidth = max(peakWidth ?? width, width) }
-                if !resolutions.isEmpty { resolutionChanges += 1 }
                 if resolutions.count == Self.capacity { resolutions.removeFirst() }
                 resolutions.append(resolution)
                 if timeTo4K == nil, reading.is4K {
@@ -388,7 +391,7 @@ struct QualityHistory: Equatable {
             lines.append(stability.explanation)
             if confirmedDolbyVision { lines.append("Dolby Vision observed\tConfirmed by codec") }
             lines += timings.map { "\($0.name)\t\($0.value)" }
-            lines.append("Time to 4K starts at first playback and excludes observed pauses and seeks.")
+            lines.append(QualityDiagnostics.timeTo4KHelp)
             lines.append("Bitrates and resolution changes use available playing samples only.")
             lines.append(QualityDiagnostics.durationHelp)
             lines.append(QualityDiagnostics.frameHelp)

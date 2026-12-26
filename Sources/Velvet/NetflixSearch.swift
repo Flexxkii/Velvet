@@ -44,39 +44,54 @@ struct SearchHit: Identifiable, Equatable {
         if let genres = details.genres, !genres.isEmpty { self.genres = genres }
     }
 
-    static func decode(_ text: String) -> [Self] {
+    static func decode(_ text: String) -> [Self] { sample(text) ?? [] }
+
+    // Only an explicit empty array represents a successful search with no cards.
+    static func sample(_ text: String?) -> [Self]? {
         struct Card: Decodable {
             let path, name, artwork, kind: String
             let genres: [String]
         }
-        guard text.utf8.count <= 1_000_000,
-              let cards = try? JSONDecoder().decode([Card].self, from: Data(text.utf8)) else { return [] }
+        guard let text, text.utf8.count <= 1_000_000,
+              let cards = try? JSONDecoder().decode([Card].self, from: Data(text.utf8)) else { return nil }
         var seen = Set<String>()
-        return cards.prefix(150).compactMap { card in
+        let hits: [Self] = cards.prefix(150).compactMap { card in
             let item = SavedTitle(path: card.path, name: card.name, artwork: RecentTitle.imageURL(card.artwork))
             guard item.valid, item.name.count <= 180, seen.insert(item.id).inserted else { return nil }
             let genres = card.genres.prefix(8).filter { !$0.isEmpty && $0.count <= 50 }
             return Self(item: item, kind: Kind(rawValue: card.kind), genres: genres)
         }
+        return !cards.isEmpty && hits.isEmpty ? nil : hits
     }
 
     // Use the same word matching, collection tags, scene names and notes as ⌘K.
     static func library(_ term: String, titles: [RecentTitle], bookmarks: [SceneBookmark],
-                        personal: PersonalLibrary) -> [Self] {
-        guard !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        let rows = QuickAction.results(query: term, titles: titles, bookmarks: bookmarks, player: false,
-                                       recognized: true, mini: false, fullScreen: false, personal: personal)
-        let series = Set(titles.filter { $0.seasonInfo != nil }.map(\.id))
-        return rows.compactMap { row in
+                        personal: PersonalLibrary, catalogue: [Self] = []) -> [Self] {
+        let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+        let saved = QuickAction.savedActions(titles: titles, bookmarks: bookmarks, personal: personal)
+        let rows = QuickAction.ranked(saved.titles + saved.scenes, for: term, including: Set(catalogue.map(\.id)))
+        let local = rows.compactMap { row -> Self? in
             guard let item = row.item else { return nil }
-            var hit = Self(item: item, kind: item.isEpisode || series.contains(item.id) ? .series : nil,
-                           local: true, detail: row.detail)
+            var hit = Self(item: item, kind: row.isEpisode ? .series : nil, local: true, detail: row.detail)
             if case .scene(let id) = row.id {
                 hit.scene = id
                 hit.bookmark = row.name
             }
             return hit
         }
+        guard !catalogue.isEmpty else { return local }
+        // The merged card displays the current catalogue name. Preserve the rank
+        // of a matching saved name even if Netflix has since renamed the title.
+        let exactSavedIDs = Set(local.lazy.filter { QuickAction.exact($0.name, term: term) }.map(\.id))
+        let merged = combine(catalogue, local: local)
+        var exact = [Self](), remaining = [Self]()
+        for hit in merged {
+            if exactSavedIDs.contains(hit.id) || (hit.local && QuickAction.exact(hit.name, term: term)) {
+                exact.append(hit)
+            } else { remaining.append(hit) }
+        }
+        return exact + remaining
     }
 
     @MainActor
@@ -131,6 +146,7 @@ final class NetflixSearchSession: ObservableObject {
     @Published private(set) var submitted = ""
     @Published private(set) var results: [SearchHit] = []
     @Published private(set) var pending: UUID?
+    @Published private(set) var readFailed = false
     @Published var focusRevision = 0
 
     func edit(_ text: String, profile: String) {
@@ -140,20 +156,25 @@ final class NetflixSearchSession: ObservableObject {
             pending = nil
             results = []
             submitted = ""
+            readFailed = false
         }
     }
 
     func begin(_ term: String, profile: String) {
         edit(term, profile: profile)
         results = []
+        readFailed = false
         submitted = term
         pending = UUID()
     }
 
-    func receive(_ hits: [SearchHit], request: UUID, profile: String, finished: Bool) {
+    func receive(_ hits: [SearchHit]?, request: UUID, profile: String, finished: Bool) {
         guard request == pending, profile == profileKey else { return }
-        if !hits.isEmpty { results = hits }
-        if finished { pending = nil }
+        if finished || hits?.isEmpty == false { results = hits ?? [] }
+        if finished {
+            readFailed = hits == nil
+            pending = nil
+        }
     }
 
     func annotate(_ item: SavedTitle, details: PreviewInfo) {
@@ -169,6 +190,7 @@ final class NetflixSearchSession: ObservableObject {
     func reset() {
         pending = nil
         profileKey = nil
+        readFailed = false
         query = ""
         submitted = ""
         results = []
@@ -234,12 +256,11 @@ struct NetflixSearch: View {
             if let profile = currentProfile {
                 GeometryReader { geometry in
                     let columns = max(1, Int((geometry.size.width - 30) / 190))
-                    let local = SearchHit.library(term, titles: history.titles, bookmarks: history.bookmarks,
-                                                  personal: history.personal)
                     let catalogue = browser.isPlayer
                         ? SearchHit.discovered(term, in: browser.homeState, profile: profile)
                         : model.results
-                    let hits = SearchHit.combine(catalogue, local: local)
+                    let hits = SearchHit.library(term, titles: history.titles, bookmarks: history.bookmarks,
+                                                 personal: history.personal, catalogue: catalogue)
                     let genres = Set(hits.flatMap(\.genres)).sorted()
                     let scopes = SearchHit.scopes(for: hits, watching: browser.isPlayer, genre: genre)
                     let rows = hits.filter { $0.matches(scope, genre: genre) }
@@ -397,10 +418,17 @@ struct NetflixSearch: View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(statusText(count: rows.count)).foregroundStyle(.secondary)
+                    HStack {
+                        Text(statusText(count: rows.count)).foregroundStyle(.secondary)
+                        if !browser.isPlayer, model.readFailed { Button("Retry", action: submit) }
+                    }
                     if rows.isEmpty, browser.isPlayer || model.pending == nil {
                         ContentUnavailableView {
-                            Label("No matching titles", systemImage: "magnifyingglass")
+                            if !browser.isPlayer && model.readFailed {
+                                Label("Netflix results unavailable", systemImage: "exclamationmark.triangle")
+                            } else {
+                                Label("No matching titles", systemImage: "magnifyingglass")
+                            }
                         } description: {
                             Text(emptyDescription)
                         } actions: {
@@ -428,11 +456,13 @@ struct NetflixSearch: View {
         if browser.isPlayer { return count == 1 ? "1 match" : "\(count) matches" }
         if model.pending != nil { return "Searching Netflix for “\(model.submitted)”…" }
         if model.submitted.isEmpty { return count == 1 ? "Your library · 1 match" : "Your library · \(count) matches" }
-        if model.results.isEmpty { return browser.failure ?? "No Netflix cards available. Showing library matches." }
+        if model.readFailed { return browser.failure ?? "Couldn’t read Netflix results. Try again or open Netflix." }
+        if model.results.isEmpty { return count == 0 ? "No Netflix matches" : "No Netflix matches. Showing library matches." }
         return count == 1 ? "1 result · \(model.submitted)" : "\(count) results · \(model.submitted)"
     }
 
     private var emptyDescription: String {
+        if !browser.isPlayer && model.readFailed { return "Choose Retry or Show in Netflix to check the results." }
         if scope == .films || scope == .series { return "Only titles with a known format appear in this filter." }
         if browser.isPlayer { return "Try another title or choose Search Netflix to leave the video and search the full catalogue." }
         if model.submitted.isEmpty { return "Press Return to search Netflix for “\(term)”." }
@@ -513,23 +543,24 @@ struct NetflixSearch: View {
     }
 
     private func read(_ request: Request) async {
-        var previous = [SearchHit]()
+        var previous: [SearchHit]?
         for attempt in 0..<10 {
             guard !Task.isCancelled, readRequest == request else { return }
+            var hits: [SearchHit]?
             if Catalogue.query(in: browser.url) == request.term, browser.webView.url == browser.url {
                 let text = try? await browser.webView.callAsyncJavaScript(SearchReadout.results,
                     arguments: ["expected": request.term], in: nil, contentWorld: .defaultClient) as? String
-                guard !Task.isCancelled, readRequest == request,
-                      Catalogue.query(in: browser.url) == request.term else { return }
-                let hits = SearchHit.decode(text ?? "")
-                let settled = !hits.isEmpty && hits == previous && attempt >= 3
-                model.receive(hits, request: request.id, profile: request.profile, finished: settled)
-                if settled { return }
-                previous = hits
+                guard !Task.isCancelled, readRequest == request else { return }
+                if Catalogue.query(in: browser.url) == request.term, browser.webView.url == browser.url {
+                    hits = SearchHit.sample(text)
+                }
             }
+            let settled = hits != nil && hits == previous && attempt >= 3
+            let finished = settled || attempt == 9
+            model.receive(hits, request: request.id, profile: request.profile, finished: finished)
+            if finished { return }
+            previous = hits
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         }
-        guard !Task.isCancelled, readRequest == request else { return }
-        model.receive([], request: request.id, profile: request.profile, finished: true)
     }
 }

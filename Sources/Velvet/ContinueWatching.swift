@@ -8,7 +8,7 @@ struct ResumePoint: Equatable, Codable {
     let duration: Double
 
     init?(path: String, position: Double?, duration: Double?) {
-        guard path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil,
+        guard NetflixURL.isWatchPath(path),
               let position, let duration, duration.isFinite, position.isFinite,
               duration > 0, duration <= 604_800, position >= 0, position <= duration else { return nil }
         self.path = path
@@ -74,17 +74,18 @@ final class WatchHistory: ObservableObject {
     @Published private(set) var titles: [RecentTitle] = [] { didSet { editRevision += 1 } }
     @Published private(set) var bookmarks: [SceneBookmark] = [] { didSet { editRevision += 1 } }
     @Published private(set) var personal = PersonalLibrary() { didSet { editRevision += 1 } }
-    @Published private(set) var privateViewing = false
+    @Published private var privateRequested = false
+    @Published private(set) var storageIssue: ViewerStorageIssue?
+    var privateViewing: Bool { privateRequested || storageIssue != nil }
     @Published private(set) var privacy = ProfilePrivacy()
-    private static let privacyKey = "profilePrivacy.v1"
     private var lastProfile: String?
 
     func setPrivacy(_ key: WritableKeyPath<ProfilePrivacy, Bool>, value: Bool) {
         guard let profileKey else { return }
-        privacy[keyPath: key] = value
-        var records: [String: [ProfilePrivacy]] = read(Self.privacyKey)
-        records[profileKey] = [privacy]
-        write(records, key: Self.privacyKey)
+        var updated = privacy
+        updated[keyPath: key] = value
+        guard persist([updated], in: .privacy, for: profileKey) else { return }
+        privacy = updated
         if !privacy.saveSearches { clearProfileSearches() }
         if key == \.startPrivate && value { setPrivate(true) }
     }
@@ -111,7 +112,8 @@ final class WatchHistory: ObservableObject {
     }
 
     func hideFromResume(_ title: RecentTitle, hidden: Bool = true) {
-        guard let index = titles.firstIndex(where: { $0.id == title.id }) else { return }
+        guard let index = titles.firstIndex(where: { $0.id == title.id }),
+              (titles[index].hiddenFromResume == true) != hidden, snapshot() else { return }
         titles[index].hiddenFromResume = hidden ? true : nil
         save(force: true)
     }
@@ -126,11 +128,6 @@ final class WatchHistory: ObservableObject {
     private var verifiedName: String?
     private var launchPending = true
     private let defaults: UserDefaults
-    private static let searchKey = "recentSearches.v1"
-    private static let key = "recentTitles.v2"
-    private static let bookmarkKey = "sceneBookmarks.v1"
-    private static let personalKey = "personalLibrary.v1"
-    private static let backupKey = "libraryBackups.v1"
     private var lastSave: RecentTitle?
     private var ignorePath: String?
 
@@ -140,33 +137,44 @@ final class WatchHistory: ObservableObject {
         if defaults.object(forKey: "launchDashboard") == nil && defaults.bool(forKey: "resumeAtLaunch") {
             defaults.set(false, forKey: "launchDashboard")
         }
-        if let old = defaults.data(forKey: "recentTitles.v1"),
-           let records = try? JSONDecoder().decode([String: RecentTitle].self, from: old) {
-            if defaults.data(forKey: Self.key) == nil {
-                write(records.filter { $0.value.point.valid }.mapValues { [$0] }, key: Self.key)
-            }
-            defaults.removeObject(forKey: "recentTitles.v1")
+        if historyEnabled { ViewerStore.migrateHistory(in: defaults) }
+        else if defaults.object(forKey: ViewerStore.history.rawValue) != nil ||
+                    defaults.object(forKey: ViewerStore.legacyHistory) != nil {
+            clear()
         }
     }
 
-    private func read<T: Codable>(_ key: String) -> [String: [T]] {
-        guard let data = defaults.data(forKey: key) else { return [:] }
-        return (try? JSONDecoder().decode([String: [T]].self, from: data)) ?? [:]
-    }
-
-    private func write<T: Codable>(_ records: [String: [T]], key: String) {
-        let values = records.filter { !$0.value.isEmpty }
-        if values.isEmpty { defaults.removeObject(forKey: key) }
-        else if let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: key) }
+    private func persist<T: Codable>(_ values: [T], in store: ViewerStore, for key: String) -> Bool {
+        guard key == profileKey else { return false }
+        do {
+            try store.prepare(values, for: key, in: defaults)()
+            return true
+        } catch {
+            // Damage may have appeared since selection. Reload without flushing
+            // the unsaved edits into a store that could no longer be decoded.
+            load(key)
+            return false
+        }
     }
 
     func select(profile: String?) {
         let name = profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let key = name.isEmpty ? nil : ViewerPreferences.digest(name)
-        guard key != profileKey else { return }
+        let key = name.isEmpty ? nil : ViewerPreferences(defaults: defaults).storageKey(for: name)
+        guard key != (profileKey ?? storageIssue?.profile) else { return }
         save()
-        ViewerPreferences(defaults: defaults).activate(key)
-        profileKey = key
+        load(key)
+    }
+
+    private func load(_ key: String?) {
+        let records = key.map { ViewerRecords($0, in: defaults) }
+        let issue = key.flatMap { profile -> ViewerStorageIssue? in
+            guard let records, !records.damage.isEmpty else { return nil }
+            return ViewerStorageIssue(profile: profile, damage: records.damage)
+        }
+        let active = issue == nil ? key : nil
+        ViewerPreferences(defaults: defaults).activate(active)
+        profileKey = active
+        storageIssue = issue
         searches = []
         clearUndo()
         lastSave = nil
@@ -175,29 +183,44 @@ final class WatchHistory: ObservableObject {
         bookmarks = []
         personal = PersonalLibrary()
         hasBackup = false
-        privacy = ProfilePrivacy()
-        guard let key else { return }
-        let preferences: [String: [ProfilePrivacy]] = read(Self.privacyKey)
-        privacy = preferences[key]?.first ?? ProfilePrivacy()
+        privacy = issue == nil ? ProfilePrivacy() :
+            ProfilePrivacy(startPrivate: true, hideInactive: true, saveSearches: false)
+        guard let key = active, let records else { return }
+        privacy = records.privacy
         if lastProfile != key && privacy.startPrivate { setPrivate(true) }
         lastProfile = key
-        let previous: [String: [String]] = read(Self.searchKey)
-        searches = privacy.saveSearches ? previous[key] ?? [] : []
-        let libraries: [String: [PersonalLibrary]] = read(Self.personalKey)
-        personal = libraries[key]?.first ?? PersonalLibrary()
-        let backups: [String: [LibraryArchive]] = read(Self.backupKey)
-        hasBackup = backups[key]?.first != nil
-        let records: [String: [RecentTitle]] = read(Self.key)
-        titles = Array((records[key] ?? []).filter { $0.point.valid }.prefix(20))
+        searches = privacy.saveSearches ? records.searches : []
+        personal = records.personal
+        personal.normalizeLegacyEpisodes()
+        hasBackup = records.backup != nil
+        titles = Array(records.titles.filter { $0.point.valid }.prefix(20))
         lastSave = titles.first
-        let scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
-        bookmarks = scenes[key]?.filter { $0.item.point.valid } ?? []
+        bookmarks = records.bookmarks.filter { $0.item.point.valid }
+    }
+
+    func retryStorage() {
+        guard let issue = storageIssue else { return }
+        load(issue.profile)
+    }
+
+    func recoverStorage(_ issue: ViewerStorageIssue) {
+        guard storageIssue == issue else { return }
+        let current = ViewerRecords(issue.profile, in: defaults)
+        if current.damage == issue.damage {
+            for failure in issue.damage {
+                do {
+                    try failure.store.reset(issue.profile, entireStore: failure.entireStore, in: defaults)
+                    if failure.store == .history && historyEnabled { ViewerStore.migrateHistory(in: defaults) }
+                } catch { break }
+            }
+        }
+        load(issue.profile)
     }
 
     func setPrivate(_ enabled: Bool) {
-        guard privateViewing != enabled else { return }
+        guard storageIssue == nil, privateRequested != enabled else { return }
         if enabled { save() }
-        privateViewing = enabled
+        privateRequested = enabled
         clearUndo()
     }
 
@@ -217,22 +240,26 @@ final class WatchHistory: ObservableObject {
 
     private func updateSearches(_ list: [String]) {
         guard let profileKey else { return }
-        searches = list
-        var records: [String: [String]] = read(Self.searchKey)
-        records[profileKey] = list
-        write(records, key: Self.searchKey)
+        if persist(list, in: .searches, for: profileKey) { searches = list }
     }
 
-    func clearProfileSearches() { updateSearches([]) }
+    func clearProfileSearches() {
+        guard let profileKey else { return }
+        ViewerStore.searches.eraseRecovery(for: profileKey, in: defaults)
+        updateSearches([])
+    }
 
     func clearSearches() {
         searches = []
-        defaults.removeObject(forKey: Self.searchKey)
+        ViewerStore.searches.erase(in: defaults)
+        if storageIssue?.damage.contains(where: { $0.store == .searches }) == true { retryStorage() }
     }
 
     func clear(whileWatching path: String? = nil) {
+        ViewerStore.history.erase(in: defaults)
+        defaults.removeObject(forKey: ViewerStore.legacyHistory)
         clearBackups()
-        defaults.removeObject(forKey: Self.key)
+        if storageIssue?.damage.contains(where: { $0.store == .history }) == true { retryStorage() }
         titles = []
         ignorePath = path
         lastSave = nil
@@ -259,9 +286,10 @@ final class WatchHistory: ObservableObject {
         let prefs = ViewerPreferences(defaults: defaults)
         prefs.erase()
         prefs.activate(profileKey)
-        defaults.removeObject(forKey: Self.privacyKey)
-        defaults.removeObject(forKey: Self.bookmarkKey)
-        defaults.removeObject(forKey: Self.personalKey)
+        storageIssue = nil
+        ViewerStore.privacy.erase(in: defaults)
+        ViewerStore.bookmarks.erase(in: defaults)
+        ViewerStore.personal.erase(in: defaults)
         let prefixes = [LanguageChoice.audioKey(""), LanguageChoice.subtitleKey("")]
         for key in defaults.dictionaryRepresentation().keys where prefixes.contains(where: key.hasPrefix) {
             defaults.removeObject(forKey: key)
@@ -271,7 +299,7 @@ final class WatchHistory: ObservableObject {
     func remove(_ item: RecentTitle, watching: String?) {
         guard titles.contains(where: { $0.id == item.id }) else { return }
         if watching == item.id { ignorePath = item.id }
-        snapshot()
+        guard snapshot() else { return }
         titles.removeAll { $0.id == item.id }
         save(force: true)
     }
@@ -287,9 +315,8 @@ final class WatchHistory: ObservableObject {
             if let index = updated.firstIndex(where: { $0.id == scene.id }) { updated[index] = scene }
             else { updated.insert(scene, at: 0) }
         }
-        snapshot()
+        guard snapshot(), persist(updated, in: .bookmarks, for: profileKey) else { return }
         bookmarks = updated
-        saveBookmarks(profileKey)
     }
 
     func discardBookmarkUndo() {
@@ -300,37 +327,35 @@ final class WatchHistory: ObservableObject {
         guard let profileKey, let deleted = deletedBookmark, deleted.scene.id == id else { return }
         deletedBookmark = nil
         guard deleted.index <= bookmarks.count, !bookmarks.contains(where: { $0.id == id }) else { return }
-        snapshot()
-        bookmarks.insert(deleted.scene, at: deleted.index)
-        saveBookmarks(profileKey)
-    }
-
-    private func saveBookmarks(_ key: String) {
-        var scenes: [String: [SceneBookmark]] = read(Self.bookmarkKey)
-        scenes[key] = bookmarks
-        write(scenes, key: Self.bookmarkKey)
+        var updated = bookmarks
+        updated.insert(deleted.scene, at: deleted.index)
+        guard snapshot(), persist(updated, in: .bookmarks, for: profileKey) else { return }
+        bookmarks = updated
     }
 
     var archive: LibraryArchive { .init(titles: titles, bookmarks: bookmarks, personal: personal) }
 
-    func snapshot() {
-        guard let profileKey, defaults.bool(forKey: "libraryBackups") else { return }
-        var backups: [String: [LibraryArchive]] = read(Self.backupKey)
-        backups[profileKey] = [archive]
-        write(backups, key: Self.backupKey)
+    @discardableResult
+    func snapshot() -> Bool {
+        guard let profileKey, defaults.bool(forKey: "libraryBackups") else { return true }
+        guard persist([archive], in: .backups, for: profileKey) else { return false }
         hasBackup = true
+        return true
     }
 
     func clearBackups() {
-        defaults.removeObject(forKey: Self.backupKey)
+        ViewerStore.backups.erase(in: defaults)
         hasBackup = false
+        if storageIssue?.damage.contains(where: { $0.store == .backups }) == true { retryStorage() }
     }
 
     private var historyEnabled: Bool { defaults.object(forKey: "rememberTitles") as? Bool ?? true }
 
     func restoreBackup(for key: String, allowed: () -> Bool) async throws {
-        guard let data = defaults.data(forKey: Self.backupKey) else { throw LibraryError.invalid }
-        try await replaceLibrary(.restore(data, profile: key), for: key, allowed: allowed)
+        guard key == profileKey else { throw LibraryError.profileChanged }
+        let backups: [LibraryArchive] = try ViewerStore.backups.read(key, in: defaults)
+        guard let backup = backups.first else { throw LibraryError.invalid }
+        try await replaceLibrary(.restore(backup), for: key, allowed: allowed)
     }
 
     func importArchive(_ incoming: LibraryArchive, for key: String, allowed: () -> Bool) async throws {
@@ -346,21 +371,25 @@ final class WatchHistory: ObservableObject {
         guard key == profileKey, allowed() else { throw LibraryError.profileChanged }
         guard revision == editRevision, enabled == historyEnabled else { throw LibraryError.libraryChanged }
         guard let merged = result else { return }
-        snapshot()
+        do {
+            let saveTitles = try ViewerStore.history.prepare(merged.titles, for: key, in: defaults)
+            let saveBookmarks = try ViewerStore.bookmarks.prepare(merged.bookmarks, for: key, in: defaults)
+            let savePersonal = try ViewerStore.personal.prepare(
+                merged.personal == PersonalLibrary() ? [] : [merged.personal], for: key, in: defaults)
+            guard snapshot() else { throw LibraryError.libraryChanged }
+            saveTitles()
+            saveBookmarks()
+            savePersonal()
+        } catch {
+            if profileKey == key { load(key) }
+            throw LibraryError.libraryChanged
+        }
         libraryRevision += 1
         clearUndo()
         titles = merged.titles
+        lastSave = titles.first
         bookmarks = merged.bookmarks
         personal = merged.personal
-        save(force: true)
-        saveBookmarks(key)
-        savePersonal(key)
-    }
-
-    private func savePersonal(_ key: String) {
-        var libraries: [String: [PersonalLibrary]] = read(Self.personalKey)
-        libraries[key] = personal == PersonalLibrary() ? [] : [personal]
-        write(libraries, key: Self.personalKey)
     }
 
     func edit(_ change: (inout PersonalLibrary) -> Void) {
@@ -368,9 +397,8 @@ final class WatchHistory: ObservableObject {
         var updated = personal
         change(&updated)
         guard updated != personal else { return }
-        snapshot()
+        guard snapshot(), persist(updated == PersonalLibrary() ? [] : [updated], in: .personal, for: profileKey) else { return }
         personal = updated
-        savePersonal(profileKey)
     }
 
     func toggle(_ item: SavedTitle, in section: LibrarySection) {
@@ -411,17 +439,18 @@ final class WatchHistory: ObservableObject {
     }
 
     func record(path: String, title: String?, sample: Reading, artwork: String? = nil) {
-        guard recognized, !privateViewing, ignorePath != path else { return }
+        guard recognized, historyEnabled, !privateViewing, ignorePath != path else { return }
         let previous = titles.first { $0.id == path }
         if sample.state == "Ended" { complete(path); return }
         guard sample.playingVideo || (sample.state == "Paused" && titles.first?.id == path),
               let point = ResumePoint(path: path, position: sample.position, duration: sample.duration),
               point.position >= 1, let title, !title.isEmpty else { return }
+        if previous?.completed == true && (!sample.playingVideo || point.position >= point.duration) { return }
         let item = RecentTitle(name: String(title.prefix(180)), point: point,
                                seasonInfo: previous?.seasonInfo, hiddenFromResume: previous?.hiddenFromResume,
                                artwork: RecentTitle.imageURL(artwork) ?? previous?.artwork)
         guard titles.first != item else { return }
-        if titles.first?.id != path { snapshot() }
+        if titles.first?.id != path && !snapshot() { return }
         titles = [item] + titles.lazy.filter { $0.id != path }.prefix(19)
         if lastSave?.id != path || lastSave?.name != item.name || sample.state == "Paused" ||
             abs(point.position - (lastSave?.point.position ?? -10)) >= 5 { save() }
@@ -429,10 +458,7 @@ final class WatchHistory: ObservableObject {
 
     func save(force: Bool = false) {
         guard let profileKey, force || titles.first != lastSave else { return }
-        var records: [String: [RecentTitle]] = read(Self.key)
-        records[profileKey] = titles
-        write(records, key: Self.key)
-        lastSave = titles.first
+        if persist(titles, in: .history, for: profileKey) { lastSave = titles.first }
     }
 
     struct Page: Equatable {
@@ -452,7 +478,8 @@ final class WatchHistory: ObservableObject {
 
     func identify(_ page: Page, in browser: Browser, mayResume: @MainActor () -> Bool) async {
         if !page.enabled {
-            if defaults.object(forKey: Self.key) != nil { clear() }
+            if defaults.object(forKey: ViewerStore.history.rawValue) != nil ||
+               defaults.object(forKey: ViewerStore.legacyHistory) != nil { clear() }
         }
         guard let url = page.url else { return }
         if NetflixURL.isPlayer(url) {
@@ -506,6 +533,7 @@ final class WatchHistory: ObservableObject {
                 }
                 select(profile: prefs.identity(profile, avatar: avatar))
             } else {
+                if evidence?["conflict"] as? Bool == true { verifiedName = nil }
                 select(profile: nil)
             }
             let dashboard = defaults.object(forKey: "launchDashboard") as? Bool ?? true
@@ -566,49 +594,6 @@ final class WatchHistory: ObservableObject {
         return images;
         """#
 
-    static let matchesProfile = #"""
-        if (location.origin !== 'https://www.netflix.com' ||
-            !/^\/(browse|search|latest|games|title)(\/|$)/.test(location.pathname)) return false;
-        const shown = node => node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
-        if ([...document.querySelectorAll('.profiles-gate-container,[data-uia="profiles-gate"]')].some(shown)) return false;
-        const nav = document.querySelector('nav[data-uia="navigation"], header, .pinning-header');
-        if (!shown(nav)) return false;
-        const trigger = [...nav.querySelectorAll('button[aria-haspopup],[role=button][aria-haspopup],.account-dropdown-button,[data-uia="profile"]')]
-            .filter(button => shown(button) && !button.closest('[role="menu"],[role="menuitem"],[role="listbox"],[data-uia*="switch"]'))
-            .filter(button => button.querySelector('img') || button.matches('[data-uia*="profile"], .account-dropdown-button'));
-        const labels = button => {
-            const explicit = button.getAttribute('aria-label')?.trim();
-            if (explicit) return [explicit];
-            const ids = (button.getAttribute('aria-labelledby') || '').split(/\s+/);
-            return [ids.map(id => document.getElementById(id)?.textContent || '').join(' ').trim(),
-                    button.querySelector('img')?.alt?.trim(), button.textContent.trim()];
-        };
-        return !!name && trigger.filter(button => labels(button).includes(name)).length === 1;
-        """#
-
-    static let profileScript = #"""
-        (() => {
-            if (location.origin !== 'https://www.netflix.com' ||
-                !/^\/(browse|search|latest|games|title)(\/|$)/.test(location.pathname)) return '';
-            const shown = node => node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
-            if ([...document.querySelectorAll('.profiles-gate-container,[data-uia="profiles-gate"]')].some(shown)) return '';
-            const nav = document.querySelector('nav[data-uia="navigation"], header, .pinning-header');
-            if (!shown(nav)) return '';
-            // Require a profile-specific heading or a switcher that names
-            // the active profile. An account menu alone can be shared by everyone.
-            for (const heading of document.querySelectorAll('h2,[role="heading"]')) {
-                const match = heading.textContent.trim().match(/^Continue watching for (.+)$/i);
-                if (shown(heading) && match) return match[1].slice(0,100);
-            }
-            for (const button of nav.querySelectorAll('[data-uia*="profile"], .account-dropdown-button')) {
-                if (!shown(button) || button.closest('[role="menu"],[role="menuitem"],[role="listbox"],[data-uia*="switch"]')) continue;
-                const name = button.getAttribute('aria-label')?.trim() || '';
-                const match = name.match(/^Current profile: (.+)$/i);
-                if (match) return match[1].slice(0,100);
-            }
-            return '';
-        })()
-        """#
 }
 
 struct ContinueWatchingRow: View {

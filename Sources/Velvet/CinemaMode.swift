@@ -23,11 +23,15 @@ struct CinemaOrigin {
         return frame.offsetBy(dx: current.minX - visibleFrame.minX, dy: current.maxY - visibleFrame.maxY)
     }
 
-    @MainActor var restoredFrame: NSRect {
+    @MainActor func fittedFrame(displays: [(id: String?, bounds: NSRect)], fallback: NSRect, minimum: NSSize) -> NSRect {
+        // A resolution change can put the old midpoint on another display.
+        // Keep the original display authoritative while it is still connected.
         let current = screenID.flatMap { id in
-            NSScreen.screens.first { CinemaDisplay.identifier($0) == id }?.visibleFrame
+            displays.first { $0.id == id && !$0.bounds.isEmpty }?.bounds
         }
-        return restored(on: current)
+        let midpoint = NSPoint(x: frame.midX, y: frame.midY)
+        let display = current ?? displays.first { $0.bounds.contains(midpoint) }?.bounds ?? fallback
+        return WindowControls.fitted(restored(on: current), minimum: minimum, screen: display)
     }
 }
 
