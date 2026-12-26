@@ -45,7 +45,12 @@ struct UpdateFeed: Sendable {
         sha256 = value.sha256
     }
 
-    private static func components(_ version: String) -> [Int]? {
+    static func buildNumber(_ text: String?) -> Int? {
+        guard let text, let number = Int(text), number > 0, String(number) == text else { return nil }
+        return number
+    }
+
+    static func components(_ version: String) -> [Int]? {
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return nil }
         var result: [Int] = []

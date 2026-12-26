@@ -35,7 +35,7 @@ struct EpisodeNavigator: View {
 
     private var valid: Bool {
         browser.sheet == .episodes && browser.canShowEpisodes && browser.fullscreenState == fullscreen &&
-            browser.document == document && history.profileKey == profileKey &&
+            browser.document == document && history.profileKey == profileKey && browser.episodeRequest == nil &&
             browser.url?.path == path && browser.webView.url == browser.url
     }
 
@@ -124,7 +124,7 @@ struct EpisodeNavigator: View {
         .frame(width: 560, height: 420)
         .disabled(!valid)
         .onExitCommand { dismiss() }
-        .onChange(of: valid) { if !valid { dismiss() } }
+        .onChange(of: valid, initial: true) { if !valid { dismiss() } }
         .onChange(of: session.reading.state, initial: true) {
             // In the original window the viewer can keep browsing as playback resumes.
             guard fullscreen == .notInFullscreen else { return }
@@ -216,6 +216,7 @@ struct EpisodeNavigator: View {
     }
 
     private func perform(_ request: Request) async {
+        guard !Task.isCancelled else { return }
         guard valid else { dismiss(); return }
         var arguments: [String: Any] = ["token": token, "expectedPath": path,
                                         "fullscreenSheet": fullscreen == .inFullscreen]
@@ -226,6 +227,11 @@ struct EpisodeNavigator: View {
             arguments["action"] = "season"
             arguments["season"] = name
         case .play(let episode):
+            guard menu?.episodes.contains(episode) == true, episode.enabled, !episode.current else {
+                failed = true
+                self.request = nil
+                return
+            }
             arguments["action"] = "play"
             arguments["selection"] = episode.id
         case .previous: arguments["action"] = "previous"

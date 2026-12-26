@@ -12,7 +12,7 @@ jobs:
   verify:
     name: Test and build Velvet
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,3 +26,9 @@ jobs:
         run: swift test -c release --no-parallel
       - name: Build and verify the app
         run: ./build.sh
+      - name: Install packaging dependencies
+        run: |
+          brew install librsvg python@3.13
+          echo "$(brew --prefix python@3.13)/libexec/bin" >> "$GITHUB_PATH"
+      - name: Verify the synthetic update, disk image and ZIP
+        run: ./package.sh

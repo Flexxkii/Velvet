@@ -13,6 +13,11 @@ final class PlaybackSession: ObservableObject {
         let nowPlaying: Bool
         let remember: Bool
         let seekRevision: Int
+
+        @MainActor func matches(_ browser: Browser) -> Bool {
+            path == browser.requestedPath && document == browser.document &&
+            failed == browser.failedPlayer && seekRevision == browser.seekRevision
+        }
     }
 
     @Published private(set) var reading = Reading()
@@ -50,12 +55,45 @@ final class PlaybackSession: ObservableObject {
     private var recovery = PlaybackRecovery()
     var budget = RetryBudget()
     private(set) var lastPlayerResponse: ContinuousClock.Instant?
+    @Published private(set) var playerReadTimedOut = false
     private(set) var playerBlocked = false
     @Published private(set) var nextOffer: QueuePlayback.Offer?
     private var queue = QueuePlayback()
     private var playbackProfile: String?
     private var pendingSeason: SeasonProgress?
-    private var awaitingPlayback = true
+    private enum QueueStart { case direct, verifying, handled }
+    private var queueStart = QueueStart.direct
+
+    /// The player may report Playing before the title sheet has verified a
+    /// linkless selection. Its watch path is not a second queue selection.
+    func consumePlayback(path: String, browser: Browser, recent: WatchHistory) {
+        if browser.episodeRequest != nil || (browser.sheet == .title && browser.previewRequest != nil) {
+            if queueStart == .direct { queueStart = .verifying }
+            return
+        }
+        let selection = browser.cataloguePlayback
+        browser.cataloguePlayback = nil
+        let start = queueStart
+        queueStart = .handled
+        guard !recent.privateViewing else {
+            browser.episodeSelection = nil
+            return
+        }
+        // An explicit resume can target this document again after its first
+        // Playing sample. consumeEpisode verifies and clears that request once.
+        if browser.episodeSelection != nil {
+            browser.consumeEpisode(path: path, history: recent)
+            return
+        }
+        guard start != .handled else { return }
+        if let selection {
+            guard selection.matches(path: path, profile: recent.profileKey, document: browser.document) else { return }
+            recent.beginPlayback(selection.id)
+            pendingSeason = selection.season
+        } else if start == .direct {
+            recent.beginPlayback(path)
+        }
+    }
 
     func cancelQueue() {
         queue.cancel()
@@ -129,13 +167,13 @@ final class PlaybackSession: ObservableObject {
     }
     private var lastPoint: ResumePoint?
     private var interruption = PlaybackInterruption()
-    private var reconnecting = false
     private var mediaErrorDismissed = false
     private let media = NowPlaying()
     let system = SystemEvents()
     private var current: Monitor?
     private(set) var pauseOnStart = false
-    private var starting = true
+    private var intent = PlaybackIntent.starting
+    private var starting: Bool { intent == .starting }
     private var postplay: (path: String, profile: String, time: TimeInterval)?
 
     private var limit: Int {
@@ -154,6 +192,16 @@ final class PlaybackSession: ObservableObject {
 
     func cancelPendingPause() { pauseOnStart = false }
 
+    private func suspendCountdowns() {
+        queue.suspend()
+        nextOffer = nil
+        automation.suspend()
+        prompt = nil
+        budget.navigate(to: budget.path)
+        retryMessage = nil
+        recovery.observe(state: nil, position: nil, startupPending: false)
+    }
+
     func start(browser: Browser, controls: WindowControls, timer: SleepTimer) {
         browser.replay = replay
         offline = false
@@ -168,15 +216,9 @@ final class PlaybackSession: ObservableObject {
             case .locked, .headphonesDisconnected: self.pause(browser)
             case .willSleep, .offline:
                 self.replay.interruptStart()
-                self.queue.suspend()
-                self.nextOffer = nil
-                self.automation.suspend()
-                self.prompt = nil
-                self.budget.navigate(to: self.budget.path)
-                self.retryMessage = nil
-                self.recovery.observe(state: nil, position: nil, startupPending: false)
+                self.suspendCountdowns()
                 let eligible = self.current?.document == browser.document && self.current?.path == browser.requestedPath &&
-                    !self.pauseOnStart && !browser.transportPaused && !browser.accessLocked &&
+                    !self.pauseOnStart && self.intent != .paused && !browser.transportPaused && !browser.accessLocked &&
                     !self.system.isLocked && !controls.minimized
                 if event == .offline {
                     self.offline = true
@@ -185,33 +227,33 @@ final class PlaybackSession: ObservableObject {
                 }
                 if event == .willSleep {
                     self.interruption.sleep(path: browser.requestedPath, document: browser.document,
-                                            playing: eligible && self.reading.playingVideo)
+                                            playing: eligible && !self.playerReadTimedOut && self.reading.playingVideo)
                 }
             case .didWake, .online:
                 if event == .online {
                     self.offline = false
-                    self.interruption.connected()
+                    let failed = browser.failedNetworkLoad && !browser.transportPaused && !self.pauseOnStart &&
+                        self.intent != .paused
+                    self.interruption.connected(failedLoadPath: failed ? browser.requestedPath : nil,
+                                                document: browser.document)
                 }
                 if event == .didWake { self.interruption.wake() }
-                guard !self.system.isLocked, !browser.accessLocked, !controls.minimized else {
+                if self.system.isLocked || browser.accessLocked || controls.minimized {
                     self.interruption.cancel()
-                    self.reconnecting = false
-                    return
                 }
-                guard !self.offline, !self.interruption.sleeping else { return }
-                self.reconnecting = browser.failedPlayer && !browser.transportPaused && !self.pauseOnStart
             }
         }
     }
 
     func monitor(_ request: Monitor, browser: Browser, controls: WindowControls,
                  recent: WatchHistory, timer: SleepTimer) async {
+        guard !Task.isCancelled, request.matches(browser) else { return }
         if current?.path != request.path || current?.document != request.document {
             let waiting = pauseOnStart && request.path != nil && budget.path == request.path
+            let start = current?.path == request.path && playbackProfile == recent.profileKey ? queueStart : .direct
             if budget.path != request.path {
                 lastPoint = nil
                 interruption.cancel()
-                reconnecting = false
             }
             // Netflix can move straight from the postplay card to the next
             // video without an Ended event. Require the watch path to change.
@@ -224,56 +266,78 @@ final class PlaybackSession: ObservableObject {
             budget.navigate(to: request.path)
             recent.save()
             clear()
+            queueStart = start
             pauseOnStart = waiting
             playbackProfile = recent.profileKey
             if request.path != nil { history = history.nextSession(startedAt: ProcessInfo.processInfo.systemUptime) }
         }
         current = request
+        if browser.episodeRequest != nil { queueStart = .verifying }
         timer.observe(path: request.path)
         guard let path = request.path else { return }
         if !request.nowPlaying { media.clear() }
-        guard path.wholeMatch(of: /\/watch\/[0-9]{1,16}/) != nil else { return }
+        guard NetflixURL.isWatchPath(path) else { return }
         // A provisional navigation may still have the outgoing title in the page.
         let readout = PlayerReadout.script(includeDiagnostics: request.details, includeSession: true)
         let script = "location.pathname === '\(path)' ? (\(readout)) : null"
-        while !Task.isCancelled {
+        while !Task.isCancelled, current == request, request.matches(browser) {
             if browser.failedPlayer {
                 media.clear()
                 system.setPlaying(false)
-                let available = reconnecting && controls.window?.isKeyWindow == true && browser.library == nil &&
+                let available = browser.failedNetworkLoad &&
+                    interruption.canRetryFailedLoad(path: path, document: request.document) &&
+                    controls.window?.isKeyWindow == true && browser.library == nil &&
                     browser.sheet == nil && !offline && !controls.minimized && !system.isLocked && !browser.accessLocked &&
                     !interruption.sleeping && !browser.transportPaused && !pauseOnStart && !browser.loading &&
                     playbackProfile == recent.profileKey && browser.requestedPath == path && browser.document == request.document
                 updateRetry(stalled: available, reason: "Connection restored", attempts: limit, browser: browser)
             } else {
                 let requested = ContinuousClock.now
-                let result = try? await browser.webView.evaluateJavaScript(
-                    script, in: nil, contentWorld: .defaultClient) as? [String: String]
-                guard !Task.isCancelled, browser.url?.path == path, browser.document == request.document else { return }
+                let result = await Self.readPlayer(start: { reply in
+                    browser.webView.evaluateJavaScript(script, in: nil, in: .defaultClient) { result in
+                        reply((try? result.get()) as? [String: String])
+                    }
+                }, onTimeout: {
+                    guard self.current == request, request.matches(browser) else { return }
+                    self.suspendCountdowns()
+                    self.playerReadTimedOut = true
+                    self.media.clear()
+                    self.system.setPlaying(false)
+                })
+                guard !Task.isCancelled, current == request, request.matches(browser), browser.url?.path == path else { return }
                 guard !interruption.sleeping, ContinuousClock.now - requested < .seconds(3) else {
-                    budget.navigate(to: budget.path)
-                    queue.suspend()
-                    nextOffer = nil
-                    retryMessage = nil
+                    suspendCountdowns()
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }
-                if result != nil { lastPlayerResponse = .now }
+                if let lastPlayerResponse, ContinuousClock.now - lastPlayerResponse > .seconds(3) {
+                    suspendCountdowns()
+                }
+                if result != nil {
+                    lastPlayerResponse = .now
+                    if playerReadTimedOut { playerReadTimedOut = false }
+                }
                 let data = result ?? [:]
                 let sample = Reading(data)
                 let locked = system.isLocked && (UserDefaults.standard.object(forKey: "pauseWhenLocked") as? Bool ?? true)
                 let resolving = browser.episodeRequest != nil
+                if resolving { queueStart = .verifying }
                 let blocked = data["blocked"] != nil || controls.minimized || locked || browser.accessLocked ||
                     (browser.library != nil && !browser.embeddedPlayer) || resolving
                 replay.observe(browser: browser, sample: sample, blocked: blocked || offline || system.isLocked || browser.sheet != nil)
                 if let image = RecentTitle.imageURL(data["artwork"]), image != artwork { artwork = image }
                 playerBlocked = blocked
                 browser.observeTransport(sample)
+                intent.observe(state: data["state"], mediaError: data["mediaError"] != nil)
                 if sample.playingVideo && sample.position != lastPoint?.position { mediaErrorDismissed = false }
                 if sample.playingVideo {
                     if pauseOnStart || locked { browser.pausePlayback() }
                     pauseOnStart = false
-                    starting = false
+                } else if pauseOnStart, sample.state == "Paused", !blocked, !browser.loading,
+                          data["startupPending"] == nil, data["mediaError"] == nil {
+                    // A retry can land paused already. Don't cancel the next explicit Play.
+                    intent = .paused
+                    pauseOnStart = false
                 }
                 if let name = sample.title, name != title, title?.hasPrefix(name + " · ") != true { title = name }
                 let volume = data["volume"].flatMap(Int.init)
@@ -291,32 +355,22 @@ final class PlaybackSession: ObservableObject {
                 timer.observe(path: path, state: data["state"], position: sample.position, duration: sample.duration,
                               postplay: cue == .next || data["watchCredits"] != nil)
                 if interruption.shouldResume(path: path, document: request.document, state: data["state"], online: !offline,
-                    allowed: limit > 0 && !blocked && !system.isLocked && !pauseOnStart && !browser.transportPaused &&
+                    allowed: limit > 0 && !blocked && data["mediaError"] == nil && !sample.seeking &&
+                        !system.isLocked && !pauseOnStart && !browser.transportPaused &&
                         browser.canShowInfo && !browser.loading && browser.sheet == nil && controls.window?.isKeyWindow == true &&
                         playbackProfile == recent.profileKey && timer.permitsAdvance) {
                     browser.transport(.play)
                 }
                 if sample.playingVideo && !blocked && !browser.loading &&
                     !browser.transportPaused && !system.isLocked && playbackProfile == recent.profileKey {
-                    browser.consumeEpisode(path: path, history: recent)
-                    if let item = browser.cataloguePlayback {
-                        browser.cataloguePlayback = nil
-                        if item.path == path && item.profile == recent.profileKey && ContinuousClock.now < item.expires {
-                            recent.beginPlayback(item.id)
-                            if !recent.privateViewing { pendingSeason = item.season }
-                        }
-                    }
-                    if awaitingPlayback {
-                        recent.beginPlayback(path)
-                        awaitingPlayback = false
-                    }
+                    consumePlayback(path: path, browser: browser, recent: recent)
                 }
                 if pending && starting && !blocked && browser.canShowInfo && !pauseOnStart && !system.isLocked && !browser.loading &&
                     browser.sheet == nil && controls.window?.isKeyWindow == true {
                     browser.startRequestedTitleIfPaused(sample)
                 }
                 let ready = !blocked && !browser.loading && !browser.applyingPosition(to: sample)
-                let canAct = ready && sample.playingVideo && browser.sheet == nil && !system.isLocked &&
+                let canAct = ready && sample.playingVideo && !browser.transportPaused && browser.sheet == nil && !system.isLocked &&
                     browser.canShowInfo && !controls.showingInfo && !controls.miniPlayer && !offline
                 if canAct { languages.restoreIfNeeded(browser: browser, profileKey: recent.profileKey, title: title) }
                 languages.observeCaptions(browser: browser, profileKey: recent.profileKey, title: title,
@@ -373,17 +427,21 @@ final class PlaybackSession: ObservableObject {
                 let attempts = recovery.frozenStartup && recoverStartup ? 1 :
                     (recovery.permitsAutomaticRetry || networkError ? limit : 0)
                 updateRetry(stalled: recovery.shouldOfferRetry || failed, reason: reason,
-                            attempts: foreground ? attempts : 0, browser: browser)
+                            attempts: foreground && intent != .paused ? attempts : 0, browser: browser)
 
                 if request.nowPlaying, !recent.privateViewing, !resolving, let state = data["state"] {
+                    let seek: @MainActor (Double, Double) -> Void = { [weak browser, weak self] seconds, duration in
+                        guard let browser, let self, browser.url?.path == path, browser.document == request.document,
+                              !self.system.isLocked, !self.interruption.sleeping else { return }
+                        browser.seek(to: seconds, duration: duration)
+                    }
+                    let canSeek = browser.canShowInfo && !browser.loading && !blocked && !system.isLocked
                     media.update(title: title ?? "Netflix", position: sample.position, duration: sample.duration,
                                  rate: sample.rate, state: state,
                                  artwork: artwork ?? recent.titles.first(where: { $0.id == path })?.artwork,
-                                 seek: { [weak browser] seconds, duration in
-                        guard let browser, browser.url?.path == path, browser.document == request.document else { return }
-                        browser.seek(to: seconds, duration: duration)
-                    }) { [weak browser] action in
-                        guard let browser, browser.url?.path == path, browser.document == request.document else { return }
+                                 seek: canSeek ? seek : nil) { [weak browser, weak self] action in
+                        guard let browser, let self, browser.url?.path == path, browser.document == request.document,
+                              !self.system.isLocked, !self.interruption.sleeping else { return }
                         browser.transport(action)
                     }
                 } else {
@@ -396,6 +454,37 @@ final class PlaybackSession: ObservableObject {
                 !browser.loading && browser.canShowInfo && !playerBlocked && !offline && !system.isLocked
             try? await Task.sleep(for: waitingForVideo ? .milliseconds(200) : .seconds(1))
         }
+    }
+
+    /// Keep a single evaluation in flight. A timeout lets the independent
+    /// load monitor offer manual recovery without queuing more WebKit reads.
+    static func readPlayer(timeout: Duration = .seconds(3),
+                           start: (@escaping @MainActor ([String: String]?) -> Void) -> Void,
+                           onTimeout: () -> Void) async -> [String: String]? {
+        enum Event: Sendable {
+            case timeout
+            case reply([String: String]?)
+        }
+        guard !Task.isCancelled else { return nil }
+        let (events, sender) = AsyncStream<Event>.makeStream()
+        let watchdog = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            sender.yield(.timeout)
+        }
+        defer { watchdog.cancel(); sender.finish() }
+        start { result in sender.yield(.reply(result)) }
+        var expired = false
+        for await event in events {
+            guard !Task.isCancelled else { return nil }
+            switch event {
+            case .timeout:
+                expired = true
+                onTimeout()
+            case .reply(let sample):
+                return expired ? nil : sample
+            }
+        }
+        return nil
     }
 
     private func updateRetry(stalled: Bool, reason: String, attempts: Int, browser: Browser) {
@@ -421,15 +510,16 @@ final class PlaybackSession: ObservableObject {
     }
 
     func retry(_ browser: Browser) {
+        let paused = pauseOnStart || browser.transportPaused || intent == .paused
         dismissRetry()
-        browser.retry(at: lastPoint)
+        if paused && browser.requestedPath != nil { pauseOnStart = true }
+        browser.retry(at: lastPoint, resumePlayback: !paused)
     }
 
     func dismissRetry() {
         interruption.cancel()
         recovery.dismiss()
         mediaErrorDismissed = true
-        reconnecting = false
         retryMessage = nil
         budget.navigate(to: budget.path)
     }
@@ -442,7 +532,7 @@ final class PlaybackSession: ObservableObject {
         automation = PlaybackAutomation()
         prompt = nil
         volumePercent = nil
-        starting = true
+        intent = .starting
         pauseOnStart = false
         mediaErrorDismissed = false
         media.clear()
@@ -454,9 +544,10 @@ final class PlaybackSession: ObservableObject {
         history = history.nextSession()
         playerBlocked = false
         lastPlayerResponse = nil
+        playerReadTimedOut = false
         playbackProfile = nil
         pendingSeason = nil
-        awaitingPlayback = true
+        queueStart = .direct
         queue = QueuePlayback()
         nextOffer = nil
     }

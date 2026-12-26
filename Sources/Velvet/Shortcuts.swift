@@ -32,6 +32,8 @@ struct PlaybackShortcuts: RawRepresentable, Equatable {
     }
 
     struct Chord: Hashable, Codable {
+        static let menuBar = Chord("u")
+
         let letter: String
         let option: Bool
 
@@ -42,6 +44,11 @@ struct PlaybackShortcuts: RawRepresentable, Equatable {
 
         var label: String { (option ? "⌥⇧⌘" : "⇧⌘") + letter.uppercased() }
         var spoken: String { (option ? "Option " : "") + "Shift Command " + letter.uppercased() }
+
+        var shortcut: KeyboardShortcut {
+            KeyboardShortcut(KeyEquivalent(Character(letter)),
+                             modifiers: option ? [.option, .shift, .command] : [.shift, .command])
+        }
 
         var reserved: String? {
             guard letter.utf8.count == 1, let ascii = letter.utf8.first, (97...122).contains(ascii)
@@ -56,7 +63,7 @@ struct PlaybackShortcuts: RawRepresentable, Equatable {
             switch letter {
             case "i": return "Immersive Playback"
             case "t": return "Keep on Top"
-            case "u": return "Menu Bar Controller"
+            case Self.menuBar.letter: return "Menu Bar Controller"
             case "q": return "Log Out"
             case "z": return "Redo"
             case "g": return "Find Previous"
@@ -100,9 +107,7 @@ struct PlaybackShortcuts: RawRepresentable, Equatable {
     }
 
     func shortcut(_ action: Action) -> KeyboardShortcut {
-        let key = chord(action)
-        return KeyboardShortcut(KeyEquivalent(Character(key.letter)),
-                                modifiers: key.option ? [.option, .shift, .command] : [.shift, .command])
+        chord(action).shortcut
     }
 
     // Match character equivalents, not hardware key codes. This also keeps

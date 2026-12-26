@@ -204,8 +204,10 @@ struct DiscoveryAndPrivacyTests {
         #expect(history.recent?.seasonInfo == info)
         history.complete(two)
         #expect(history.suggestions == [next] && history.unfinished.map(\.id) == ["/watch/103"])
+        #expect(history.watchNext.map(\.id) == ["/watch/103", next.id])
         history.record(path: next.path, title: next.name, sample: sample)
         #expect(history.suggestions.isEmpty && history.recent?.id == next.id)
+        #expect(history.watchNext.map(\.id) == [next.id, "/watch/103"])
         #expect(try LibraryArchive.decode(JSONEncoder().encode(history.archive)) == history.archive)
     }
 

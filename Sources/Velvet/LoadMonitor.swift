@@ -61,6 +61,13 @@ struct LoadMonitor {
         case blocked
     }
 
+    // A timed-out player can offer manual Retry even after an explicit pause.
+    // PlaybackSession keeps the pause when retrying. System locks still win.
+    static func deferToPlayer(state: String? = nil, timedOut: Bool, pauseOnStart: Bool = false,
+                              transportPaused: Bool = false, playerBlocked: Bool = false) -> Bool {
+        !timedOut && (state == "Paused" || state == "Ended" || pauseOnStart || transportPaused || playerBlocked)
+    }
+
     private var since = ContinuousClock.now
     private var progress = 0.0
     private var budget = RetryBudget()
@@ -120,10 +127,14 @@ struct LoadMonitor {
             return true;
         }
         const shown = selector => [...document.querySelectorAll(selector)].some(visible);
-        if (shown('input,textarea,select,[contenteditable=true],[role=dialog],[role=alertdialog],[role=alert],.profiles-gate-container,[data-uia=profile-gate-container],[data-uia=profiles-gate],form,[data-uia*=login],[data-uia*=signin]'))
+        if (shown('dialog[open],input,textarea,select,[contenteditable=true],[role=dialog],[role=alertdialog],[role=alert],.profiles-gate-container,[data-uia=profile-gate-container],[data-uia=profiles-gate],form,[data-uia*=login],[data-uia*=signin]'))
             return 'blocked';
         if (typeof authentication !== 'undefined' && authentication)
             return shown('button,[role=button],iframe,main h1') ? 'ready' : 'blank';
+        // Consent and profile choices can be rendered outside the main tree.
+        // Persistent navigation buttons alone do not prove the page loaded.
+        if ([...document.querySelectorAll('button,[role=button],iframe')].some(node =>
+            !node.closest('nav,header,footer') && visible(node))) return 'blocked';
         if (shown('main h1,main h2,[data-uia=title-card],.title-card,.billboard,.lolomoRow img,[data-uia=profile-link],a[href*="/watch/"],video'))
             return 'ready';
         for (const node of document.querySelectorAll('main,[role=main],.mainView,.gallery,.search,h1,h2,p')) {
@@ -137,19 +148,21 @@ struct LoadMonitor {
 /// Never await a web process in the timer that checks whether it is responsive.
 /// At most one read can be in flight, and late responses die with this probe.
 @MainActor
-private final class CatalogueProbe {
+final class CatalogueProbe {
     private var pending = false
     private(set) var result: String?
     private var requested: ContinuousClock.Instant?
+    private var confirmation: (() -> Void)?
 
     func confirmedBlank(at now: ContinuousClock.Instant) -> Bool {
         guard !pending, result == "blank", let requested else { return false }
         return now - requested < .seconds(2)
     }
 
-    func check(_ view: WKWebView, path: String, authentication: Bool) {
+    func check(_ view: WKWebView, path: String, authentication: Bool, onBlank: (() -> Void)? = nil) {
         guard !pending else { return }
         pending = true
+        confirmation = onBlank
         requested = .now
         result = nil
         view.callAsyncJavaScript(LoadMonitor.catalogue, arguments: ["expectedPath": path, "authentication": authentication],
@@ -157,6 +170,8 @@ private final class CatalogueProbe {
             guard let self else { return }
             pending = false
             if case .success(let status) = value { result = status as? String }
+            if confirmedBlank(at: .now) { confirmation?() }
+            confirmation = nil
         }
     }
 }
@@ -191,17 +206,20 @@ struct LoadingOverlay: View {
     }
 
     private var suspended: Bool {
-        browser.library != nil || browser.failure != nil || browser.sheet != nil ||
+        browser.accessLocked || browser.library != nil || browser.failure != nil || browser.sheet != nil ||
         browser.fullscreenState != .notInFullscreen || controls.minimized || controls.miniPlayer ||
         controls.showingInfo || session.offline || session.retryMessage != nil ||
-        (browser.isPlayer && (session.reading.state == "Paused" || session.reading.state == "Ended"))
+        (browser.isPlayer && LoadMonitor.deferToPlayer(state: session.reading.state,
+                                                       timedOut: session.playerReadTimedOut))
     }
 
     // These can change without publishing a SwiftUI update. Check them in
     // the timer and again at the actual retry, not only in the task identity.
     private var blocked: Bool {
         session.system.isLocked ||
-            (browser.isPlayer && (session.pauseOnStart || browser.transportPaused || session.playerBlocked))
+            (browser.isPlayer && LoadMonitor.deferToPlayer(timedOut: session.playerReadTimedOut,
+                pauseOnStart: session.pauseOnStart, transportPaused: browser.transportPaused,
+                playerBlocked: session.playerBlocked))
     }
 
     private var watch: Watch {
@@ -331,11 +349,23 @@ struct LoadingOverlay: View {
             let canRetry = controls.window?.isKeyWindow == true && browser.webView.url == url &&
                 route.permitsAutomaticRetry(document: browser.document, loading: browser.loading,
                                              confirmedBlank: probe.confirmedBlank(at: now))
-            switch monitor.observe(sample, limit: canRetry ? limit : 0, now: now) {
+            var next = monitor
+            let decision = next.observe(sample, limit: canRetry ? limit : 0, now: now)
+            if decision != .reload { monitor = next }
+            switch decision {
             case .none: message = nil
             case .offer: message = route.guidance(loading: browser.loading)
             case .countdown(let seconds): message = "Netflix hasn’t shown the catalogue. Retrying in \(seconds)s"
-            case .reload: retry(target.page)
+            case .reload:
+                // A prompt may have appeared since the last polling tick. Only
+                // charge the attempt after a final read at the end of the countdown.
+                guard let url else { return }
+                probe.check(browser.webView, path: url.path, authentication: false) {
+                    guard target == watch, !blocked, controls.window?.isKeyWindow == true,
+                          browser.webView.url == url,
+                          monitor.observe(.catalogue, limit: limit) == .reload else { return }
+                    retry(target.page)
+                }
             }
             checkPage()
             let interval: Duration = player && !waiting && message == nil ? .seconds(4) : .seconds(1)

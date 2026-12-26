@@ -58,6 +58,7 @@ struct VelvetApp: App {
                     .disabled(browser.accessLocked || browser.sheet != nil || controls.miniPlayer)
                 Button("Check for Updates…") {
                     controls.window?.makeKeyAndOrderFront(nil)
+                    updates.prepareManualCheck()
                     browser.sheet = .updates
                 }
                     .disabled(browser.accessLocked || browser.sheet != nil || controls.miniPlayer)
@@ -146,7 +147,15 @@ private struct CinemaWindow: View {
     }
 
     @ViewBuilder private var libraryContent: some View {
-        if browser.library == .home {
+        if browser.library != nil, recent.storageIssue != nil {
+            ContentUnavailableView {
+                Label("Local library unavailable", systemImage: "externaldrive.badge.exclamationmark")
+            } description: {
+                Text("Private Viewing is on. Open Settings → Advanced to retry or recover your local data.")
+            } actions: {
+                SettingsLink { Text("Open Settings") }
+            }
+        } else if browser.library == .home {
             HomeDashboard(browser: browser, history: recent)
                 .id(recent.profileKey).id(browser.browsingRevision)
         } else if browser.library == .search {
@@ -188,7 +197,9 @@ private struct CinemaWindow: View {
                                       showFinishTime: showFinishTime && !controls.quietCinema, showPlaybackHUD: showPlaybackHUD && !controls.quietCinema)
                             .id(browser.requestedPath)
                         if !controls.quietCinema { QualityOverlay(reading: session.reading, history: session.history) }
-                        CinemaPointerInfo(immersion: immersion, reading: session.reading, title: recent.privateViewing ? nil : session.title)
+                        if controls.cinemaMode && !controls.quietCinema {
+                            CinemaPointerInfo(immersion: immersion, reading: session.reading, title: recent.privateViewing ? nil : session.title)
+                        }
                     }
                     if controls.miniPlayer && browser.canShowInfo && session.retryMessage == nil &&
                         session.prompt == nil && browser.notice == nil && !(session.offline && !session.reading.playingVideo) {

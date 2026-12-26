@@ -1,5 +1,59 @@
 import SwiftUI
 
+enum SettingsRemoval: Equatable {
+    case history(disable: Bool), searches(disable: Bool)
+
+    var title: String {
+        switch self {
+        case .history(true): "Turn off watch history for all profiles?"
+        case .history(false): "Clear watch history for all profiles?"
+        case .searches(true): "Turn off recent searches for all profiles?"
+        case .searches(false): "Clear recent searches for all profiles?"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .history:
+            "This deletes watch history and all library backups, including their recovery copies, for every profile on this Mac. Saved bookmarks, queues, favourites, collections and your Netflix account stay unchanged."
+        case .searches:
+            "This deletes recent searches and their recovery copies for every profile on this Mac. Your Netflix account stays unchanged."
+        }
+    }
+
+    var action: String {
+        switch self {
+        case .history(true), .searches(true): "Turn Off and Clear"
+        case .history(false): "Clear History and Backups"
+        case .searches(false): "Clear Recent Searches"
+        }
+    }
+
+    // Keep the stored switch on until the person confirms the deletion.
+    func confirmingDisable(_ stored: Binding<Bool>, pending: Binding<Self?>) -> Binding<Bool> {
+        Binding(get: { stored.wrappedValue }, set: { enabled in
+            if enabled { stored.wrappedValue = true }
+            else { pending.wrappedValue = self }
+        })
+    }
+
+    @MainActor
+    func confirm(_ history: WatchHistory, whileWatching path: String?, rememberTitles: Binding<Bool>,
+                 resumeAtLaunch: Binding<Bool>, rememberSearches: Binding<Bool>) {
+        switch self {
+        case .history(let disable):
+            if disable {
+                rememberTitles.wrappedValue = false
+                resumeAtLaunch.wrappedValue = false
+            }
+            history.clear(whileWatching: path)
+        case .searches(let disable):
+            if disable { rememberSearches.wrappedValue = false }
+            history.clearSearches()
+        }
+    }
+}
+
 struct Preferences: View {
     @ObservedObject var history: WatchHistory
     let browser: Browser
@@ -35,7 +89,7 @@ struct Preferences: View {
     @AppStorage("skipIntros") private var skipIntros = false
     @AppStorage("skipRecaps") private var skipRecaps = false
     @AppStorage("advanceEpisodes") private var advanceEpisodes = false
-    @State private var confirmClear = false
+    @State private var removal: SettingsRemoval?
     @State private var query = ""
     @State private var selected = SettingsCategory.general
     @AppStorage("hideSpoilers") private var hideSpoilers = false
@@ -89,7 +143,7 @@ struct Preferences: View {
                 .labelsHidden().pickerStyle(.segmented)
             }
             Section {
-                Toggle("Check for updates at launch", isOn: $checkAtLaunch)
+                Toggle(SettingsCategory.Label.launchUpdates, isOn: $checkAtLaunch)
             } header: { Text("Software Update") } footer: {
                 Text("Velvet checks GitHub for new versions. You choose when to download and install them. To check now, choose Velvet → Check for Updates.")
             }
@@ -107,6 +161,9 @@ struct Preferences: View {
             Section {
                 Picker("Menu bar controller", selection: $menuVisibility) {
                     ForEach(MenuBarVisibility.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if menuVisibility != .off {
+                    LabeledContent("Show or hide menu bar controller", value: PlaybackShortcuts.Chord.menuBar.label)
                 }
                 Toggle("Show in Now Playing", isOn: $nowPlaying)
                 NowPlayingSettings().disabled(!nowPlaying)
@@ -132,7 +189,7 @@ struct Preferences: View {
             Section("While watching") {
                 Toggle("Pause when the Mac locks", isOn: $pauseWhenLocked)
                 Toggle("Pause when headphones disconnect", isOn: $pauseHeadphones)
-                Toggle("Keep the display awake", isOn: $preventSleep)
+                Toggle(SettingsCategory.Label.displayAwake, isOn: $preventSleep)
             }
             Section {
                 Toggle("Quit when the sleep timer ends", isOn: $quitAfterTimer)
@@ -156,7 +213,7 @@ struct Preferences: View {
                 Toggle("Skip intros", isOn: $skipIntros)
                 Toggle("Skip recaps", isOn: $skipRecaps)
                 Toggle("Start the next episode", isOn: $advanceEpisodes)
-            } header: { Text("Automatic playback") } footer: {
+            } header: { Text(SettingsCategory.Label.autoplay) } footer: {
                 Text("Up Next takes priority over automatic episode changes in Velvet. Netflix’s own autoplay setting still applies.")
             }
         }
@@ -172,7 +229,7 @@ struct Preferences: View {
                 Picker("Corner", selection: $miniCorner) {
                     ForEach(MiniPlayerCorner.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                Toggle("Snap near screen corners", isOn: $miniSnap)
+                Toggle(SettingsCategory.Label.snap, isOn: $miniSnap)
             } header: { Text("Floating window") } footer: {
                 Text("The player keeps the video’s aspect ratio and remembers your last size and position.")
             }
@@ -199,7 +256,7 @@ struct Preferences: View {
                 Toggle("Show estimated finish time", isOn: $showFinishTime)
                 Toggle("Show volume and seek feedback", isOn: $showPlaybackHUD)
                 Toggle("Immersive playback", isOn: $immersivePlayback)
-                Picker("Hide controls after", selection: $immersiveDelay) {
+                Picker(SettingsCategory.Label.hideControls, selection: $immersiveDelay) {
                     ForEach([1.0, 2.5, 4.0, 6.0, 10.0], id: \.self) { seconds in
                         Text(seconds == 1 ? "1 second" : "\(seconds.formatted()) seconds").tag(seconds)
                     }
@@ -216,32 +273,28 @@ struct Preferences: View {
     private var advanced: some View {
         Form {
             Section("On this Mac") {
-                Text(history.recognized ? "Home layout, playback choices, captions and Cinema Mode follow the active Netflix profile. App Lock and history controls apply to everyone." : "Choose a profile in Netflix to use personal settings. Profiles with indistinguishable names and pictures may need a unique name.")
+                Text(history.recognized
+                     ? "Home layout, playback choices, captions and Cinema Mode follow the active Netflix profile. App Lock and history controls apply to everyone."
+                     : ViewerPreferences(defaults: .standard).identityRecoveryMessage
+                        ?? "Choose a profile in Netflix to use personal settings. Profiles with indistinguishable names and pictures may need a unique name.")
                     .foregroundStyle(.secondary)
                 Button("Switch Profile in Netflix…") { browser.showProfiles() }
                     .disabled(browser.sheet != nil || browser.webView.controls?.miniPlayer == true)
             }
             PrivacySettings(lock: lock, history: history)
             Section {
-                Toggle("Remember local watch history", isOn: $rememberTitles)
-                    .onChange(of: rememberTitles) {
-                        if !rememberTitles { resumeAtLaunch = false; history.clear() }
-                    }
-                Button("Clear Local History…") { confirmClear = true }
-                    .confirmationDialog("Clear watch history for all profiles on this Mac?", isPresented: $confirmClear) {
-                        Button("Clear Local History", role: .destructive) {
-                            history.clear(whileWatching: browser.isPlayer ? browser.url?.path : nil)
-                        }
-                    } message: { Text("Your Netflix account history will stay unchanged.") }
+                Toggle("Remember local watch history", isOn: SettingsRemoval.history(disable: true)
+                    .confirmingDisable($rememberTitles, pending: $removal))
+                Button("Clear Local History…") { removal = .history(disable: false) }
             } header: { Text("Continue Watching") } footer: {
-                Text("Keep up to 20 titles per recognized profile on this Mac. Turning this off clears automatic history. Saved bookmarks stay in your library. Switching profiles hides the previous library. Signing out clears all local viewer data and backups for every profile.")
+                Text("Keep up to 20 titles per recognized profile on this Mac. Turning this off or clearing history deletes history and library backups for every profile. Saved bookmarks stay in your library. Signing out clears all local viewer data and backups for every profile.")
             }
             Section {
                 Toggle("Private Viewing", isOn: Binding(get: { history.privateViewing }, set: history.setPrivate))
                 Toggle("Turn on Private Viewing when the Mac locks", isOn: $privateOnLock)
-                Toggle("Remember recent searches", isOn: $rememberSearches)
-                    .onChange(of: rememberSearches) { if !rememberSearches { history.clearSearches() } }
-                Button("Clear Recent Searches for All Profiles") { history.clearSearches() }
+                Toggle(SettingsCategory.Label.searches, isOn: SettingsRemoval.searches(disable: true)
+                    .confirmingDisable($rememberSearches, pending: $removal))
+                Button("Clear Recent Searches for All Profiles…") { removal = .searches(disable: false) }
             } header: { Text("Privacy") } footer: {
                 Text("Private Viewing pauses automatic local history, searches, queue advancement and Velvet’s Now Playing updates. Personal library views are hidden when inactive. Netflix may still record activity. Manual saves remain on this Mac.")
             }
@@ -254,6 +307,19 @@ struct Preferences: View {
                     .foregroundStyle(.secondary)
             }
             LabeledContent("Reload Netflix", value: "⌘R")
+        }
+        .confirmationDialog(removal?.title ?? "", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { request in
+            Button(request.action, role: .destructive) {
+                guard !browser.accessLocked else { return }
+                request.confirm(history, whileWatching: browser.isPlayer ? browser.url?.path : nil,
+                                rememberTitles: $rememberTitles, resumeAtLaunch: $resumeAtLaunch,
+                                rememberSearches: $rememberSearches)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
         }
     }
 }

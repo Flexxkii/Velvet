@@ -101,12 +101,10 @@ struct LinkSheet: View {
 struct ShortcutSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(PlaybackShortcuts.key) private var shortcuts = PlaybackShortcuts()
-    @AppStorage("skipBackward") private var backward = 10
-    @AppStorage("skipForward") private var forward = 10
     private var playback: [(String, String)] {
         [
             ("Play or pause", "Space"),
-            ("Back \(SkipInterval.valid(backward))s / forward \(SkipInterval.valid(forward))s", "←  →"),
+            ("Back / forward 10 seconds", "←  →"),
             ("Volume", "↓  ↑"), ("Mute", "M"), ("Full screen", "F"),
             ("Cinema Mode", shortcuts.label(.cinema)), ("Mini Player", shortcuts.label(.mini)),
             ("Playback information", "⌘I"), ("Immersive playback", "⇧⌘I"),
@@ -118,6 +116,7 @@ struct ShortcutSheet: View {
     private let window = [
         ("Universal Search", "⌘K"), ("Home", "⌘0"), ("Search", "⌘F"), ("Open Netflix link", "⌘L"), ("Go to section", "⌘1–7"),
         ("Back or forward", "⌘[  ⌘]"), ("Reload", "⌘R"), ("Keep on top", "⇧⌘T"),
+        ("Menu bar controller", PlaybackShortcuts.Chord.menuBar.label),
         ("Minimize", "⌘M"), ("Settings", "⌘,")
     ]
 

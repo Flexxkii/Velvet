@@ -41,8 +41,23 @@ extension WatchHistory {
             browser.preview(item, history: self, play: true)
         } else if item.episode != nil {
             browser.openEpisode(item, history: self)
-        } else if let latest = titles.first(where: { $0.id == item.id }) { browser.resume(latest) }
-        else { browser.play(item) }
+        } else {
+            // A same-page resume won't create a new monitor. Arm just this
+            // queue entry and let the next verified playing sample consume it.
+            if let profileKey, !privateViewing, item.valid, personal.queue.contains(where: { $0.id == item.id }),
+               !browser.accessLocked, !browser.loading, browser.failure == nil, browser.isPlayer,
+               browser.requestedPath == item.path, browser.webView.url == browser.url {
+                browser.episodeSelection = EpisodeSelection(id: item.id, path: item.path,
+                                                           profile: profileKey, document: browser.document)
+            }
+            if let latest = titles.first(where: { $0.id == item.id }) { browser.resume(latest) }
+            else { browser.play(item) }
+        }
+    }
+
+    var watchNext: [SavedTitle] {
+        var seen = Set<String>()
+        return (unfinished.map(SavedTitle.init) + suggestions).filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -120,8 +135,12 @@ struct Library: View {
     private var entries: [Entry] {
         let items: [Entry]
         switch section {
-        case .recent, .watching:
-            items = (section == .recent ? history.titles.filter { !hideCompleted || $0.completed != true } : history.unfinished).map {
+        case .watching:
+            items = history.watchNext.map { item in
+                Entry(title: item, progress: history.titles.first { $0.id == item.id })
+            }
+        case .recent:
+            items = history.titles.filter { !hideCompleted || $0.completed != true }.map {
                 Entry(title: SavedTitle($0), progress: $0)
             }
         case .bookmarks:
@@ -145,7 +164,8 @@ struct Library: View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 24).padding(.vertical, 16)
             if section == .queue {
-                QueueSummary(history: history).padding(.horizontal, 24)
+                QueueSummary(history: history, allowUndoShortcut: !searchFocused && !concealed && browser.sheet == nil)
+                    .padding(.horizontal, 24)
             }
             Divider()
             content(entries).frame(maxWidth: .infinity, maxHeight: .infinity)

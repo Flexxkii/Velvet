@@ -20,6 +20,7 @@ struct QueueEstimate: Equatable {
 
 struct QueueSummary: View {
     @ObservedObject var history: WatchHistory
+    let allowUndoShortcut: Bool
 
     var body: some View {
         let queue = history.personal.queue
@@ -29,7 +30,8 @@ struct QueueSummary: View {
                 if let removed = history.removedFromQueue {
                     Text("Removed \(removed.name)").lineLimit(1)
                     Button("Undo", action: history.undoRemoval)
-                        .keyboardShortcut("z", modifiers: .command)
+                        .keyboardShortcut(allowUndoShortcut ? KeyboardShortcut("z") : nil)
+                        .accessibilityLabel("Undo queue removal")
                 } else {
                     if estimate.seconds > 0 {
                         let time = Duration.seconds(estimate.seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))

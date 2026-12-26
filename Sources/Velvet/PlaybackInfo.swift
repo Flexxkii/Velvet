@@ -148,7 +148,7 @@ private struct PlaybackInfo: View {
                     }
                     measurements(history.timingMeasurements)
                     Group {
-                        Text("Time to 4K starts at first playback, excluding pauses and seeks.")
+                        Text(QualityDiagnostics.timeTo4KHelp)
                         if history.diagnostics.dolbySeconds == nil {
                             Text("Dolby Vision time needs two consecutive codec readings. Keep Netflix diagnostics visible to measure it.")
                         }

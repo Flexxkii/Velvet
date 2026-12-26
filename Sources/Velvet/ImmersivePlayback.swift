@@ -25,15 +25,13 @@ enum PlaybackFullScreen {
     }
 
     mutating func leave(exit: CinemaExit = .leavingPlayer) -> Bool {
-        if exit == .manual {
-            self = .ready
-            return false
-        }
-        if self == .entering || self == .leaveAfterEntry || self == .cancelledEntry {
+        // An explicit cancellation outranks the normal exit preference,
+        // including repeated departures while the same Space is entering.
+        if self == .cancelledEntry || self == .leaveAfterEntry || (self == .entering && exit != .manual) {
             self = .leaveAfterEntry
             return false
         }
-        let restore = self == .automatic
+        let restore = self == .automatic && exit != .manual
         self = .ready
         return restore
     }
@@ -68,7 +66,7 @@ final class ImmersivePlayback: ObservableObject {
     private weak var fullScreenWindow: NSWindow?
     private weak var borrowedCinema: WindowControls?
     private var fullScreenObserver: AnyCancellable?
-    private var entryTimeout: Task<Void, Never>?
+    private weak var fullScreenControls: WindowControls?
 
     init(idleInterval: Duration = .seconds(2.5), workspace: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.workspace = workspace
@@ -107,7 +105,7 @@ final class ImmersivePlayback: ObservableObject {
         } else if window.styleMask.contains(.fullScreen) {
             // A manually retained Cinema window can outlive its original title.
             relinquishFullScreen()
-            transition(window, entering: false)
+            transition(window, entering: false, controls: controls)
         }
     }
 
@@ -123,52 +121,47 @@ final class ImmersivePlayback: ObservableObject {
             return
         }
         fullScreenWindow = window
+        fullScreenControls = controls
         fullScreenObserver = NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window)
             .merge(with: NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification, object: window))
-            .sink { [weak self] notification in
-                guard let self else { return }
-                self.entryTimeout?.cancel()
-                self.entryTimeout = nil
-                if notification.name == NSWindow.willExitFullScreenNotification {
+            .merge(with: NotificationCenter.default.publisher(for: WindowControls.spaceRecovered, object: window))
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.willCloseNotification, object: window))
+            .sink { [weak self, weak window] notification in
+                guard let self, let window else { return }
+                if notification.name == NSWindow.willExitFullScreenNotification ||
+                    notification.name == NSWindow.willCloseNotification ||
+                    (notification.name == WindowControls.spaceRecovered && !window.styleMask.contains(.fullScreen)) {
                     self.relinquishFullScreen()
                 } else if self.fullScreen.entered() {
                     self.restoreFullScreen()
                 }
             }
-        // AppKit may decline a toggle without posting a completion. Don't
-        // claim ownership of a future manual entry if that happens.
-        entryTimeout?.cancel()
-        entryTimeout = Task { [weak self, weak controls, weak window] in
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            guard !Task.isCancelled else { return }
-            if let window, controls?.window === window { controls?.finishCinema() }
-            if let self, self.fullScreenWindow === window {
-                self.relinquishFullScreen()
-                self.transitioning = false
-                self.refreshEnvironment()
-            }
-        }
-        transition(window, entering: true)
+        transition(window, entering: true, controls: controls)
     }
 
     // SwiftUI can deliver onChange during NSHostingView.layout. AppKit's
     // full-screen controller must be able to set the window frame outside
     // that layout pass, with the original title bar already restored.
-    private func transition(_ target: NSWindow, entering: Bool) {
+    private func transition(_ target: NSWindow, entering: Bool, controls: WindowControls) {
         if target === window { suspend() }
-        DispatchQueue.main.async { [weak target, weak self] in
-            guard let target, target.isVisible, target.styleMask.contains(.fullScreen) != entering else { return }
+        DispatchQueue.main.async { [weak target, weak controls, weak self] in
+            guard let target, let controls, controls.window === target else { return }
+            controls.watchSpaceTransition(on: target)
+            guard target.isVisible, target.styleMask.contains(.fullScreen) != entering else { return }
             if entering && self?.fullScreenWindow !== target { return }
             target.toggleFullScreen(nil)
         }
     }
 
     private func relinquishFullScreen() {
-        entryTimeout?.cancel()
-        entryTimeout = nil
         fullScreen.relinquish()
+        clearFullScreenOwner()
+    }
+
+    private func clearFullScreenOwner() {
         fullScreenObserver = nil
         fullScreenWindow = nil
+        fullScreenControls = nil
     }
 
     private var exitPreference: CinemaExit {
@@ -194,18 +187,14 @@ final class ImmersivePlayback: ObservableObject {
         let exit = exitPreference
         if exit != .manual { endBorrowedCinema() }
         if fullScreen.leave(exit: exit) { restoreFullScreen() }
-        if exit == .manual {
-            fullScreenObserver = nil
-            fullScreenWindow = nil
-        }
+        if exit == .manual && fullScreen != .leaveAfterEntry { clearFullScreenOwner() }
     }
 
     private func restoreFullScreen() {
-        fullScreenObserver = nil
-        defer { fullScreenWindow = nil }
-        guard let fullScreenWindow, fullScreenWindow.styleMask.contains(.fullScreen),
+        defer { clearFullScreenOwner() }
+        guard let fullScreenWindow, let fullScreenControls, fullScreenWindow.styleMask.contains(.fullScreen),
               fullScreenWindow.isVisible else { return }
-        transition(fullScreenWindow, entering: false)
+        transition(fullScreenWindow, entering: false, controls: fullScreenControls)
     }
 
     func setActive(_ active: Bool, window: NSWindow?, seconds: Double? = nil, controls: WindowControls? = nil) {
@@ -247,7 +236,7 @@ final class ImmersivePlayback: ObservableObject {
         for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification,
                      NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
                      NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
-                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification, WindowControls.spaceRecovered,
                      NSWindow.didChangeScreenNotification, NSWindow.willCloseNotification] {
             center.publisher(for: name, object: window).sink { [weak self] note in
                 guard let self else { return }
@@ -257,7 +246,7 @@ final class ImmersivePlayback: ObservableObject {
                 case NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification:
                     self.transitioning = true
                     self.suspend()
-                case NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification:
+                case NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification, WindowControls.spaceRecovered:
                     self.transitioning = false
                     self.refreshEnvironment()
                 default: self.refreshEnvironment()

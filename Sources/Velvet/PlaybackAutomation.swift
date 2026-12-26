@@ -25,7 +25,7 @@ struct PlaybackAutomation {
         let seconds: Int
     }
 
-    private var countdown: (cue: PlayerCue, start: TimeInterval)?
+    private var countdown: (cue: PlayerCue, start: TimeInterval, last: TimeInterval)?
     private var handled = Set<PlayerCue>()
     private(set) var prompt: Prompt?
 
@@ -49,7 +49,9 @@ struct PlaybackAutomation {
             prompt = nil
             return nil
         }
-        if let countdown, countdown.cue == cue, (0...4.5).contains(now - countdown.start) {
+        if let countdown, countdown.cue == cue, (0...2.5).contains(now - countdown.last),
+           (0...4.5).contains(now - countdown.start) {
+            self.countdown?.last = now
             let remaining = 3 - Int(now - countdown.start)
             if remaining <= 0 {
                 cancel()
@@ -57,7 +59,7 @@ struct PlaybackAutomation {
             }
             prompt = Prompt(cue: cue, seconds: remaining)
         } else {
-            countdown = (cue, now)
+            countdown = (cue, now, now)
             prompt = Prompt(cue: cue, seconds: 3)
         }
         return nil

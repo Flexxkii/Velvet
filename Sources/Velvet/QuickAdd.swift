@@ -6,22 +6,26 @@ enum CardReadout {
     // Limit discovery to rendered watch anchors on Netflix's catalogue pages.
     // The title ID used to open a details page isn't a playable episode ID.
     private static let common = #"""
-        const catalogue = () => location.origin === 'https://www.netflix.com' &&
-            /^\/(browse|search|title|latest)(\/|$)/.test(location.pathname);
-        const shown = node => {
+        \#(DiscoveryReadout.playbackControls)
+        const inView = node => {
             const rect = node?.getBoundingClientRect();
-            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
-                rect.left >= innerWidth || rect.top >= innerHeight || getComputedStyle(node).visibility !== 'visible') return false;
-            for (let n = node; n; n = n.parentElement)
-                if (n.hidden || n.inert || n.getAttribute('aria-hidden') === 'true' || getComputedStyle(n).opacity === '0') return false;
-            return true;
+            return rect && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+                rect.left < innerWidth && rect.top < innerHeight && shown(node);
         };
-        const cardFor = node => node.closest('.title-card,.slider-item,.previewModal--container,.billboard,[data-uia="title-card"],[data-uia="previewModal--container"]');
-        const playable = link => link?.matches('a[href]') && link.origin === location.origin && !link.username &&
-            !link.password && /^\/watch\/\d{1,16}$/.test(link.pathname) && shown(link);
+        const cardFor = node => node.closest(episodeSelector + ',.title-card,.slider-item,.previewModal--container,.billboard,[data-uia="title-card"],[data-uia="previewModal--container"]');
+        const playable = link => inView(link) && enabled(link) && pathOf(link).startsWith('/watch/');
+        const resolveCard = node => {
+            const direct = node.closest('a[href]');
+            if (direct && !playable(direct)) return null;
+            const card = cardFor(node);
+            if (!card) return direct;
+            const links = [...card.querySelectorAll('a[href]')];
+            if (card.matches('a[href]')) links.push(card);
+            return uniqueTarget(links.filter(a=>cardFor(a) === card && playable(a)));
+        };
         const entry = link => {
             const container = cardFor(link) || link;
-            const image = [...container.querySelectorAll('img')].find(shown);
+            const image = [...container.querySelectorAll('img')].find(inView);
             const label = [image?.alt, container.querySelector('.fallback-text,h2,h3')?.innerText,
                 container.getAttribute('aria-label'),link.getAttribute('aria-label'),link.innerText]
                 .map(s => s?.trim().replace(/\s+/g,' ')).find(s => s && !/^(?:play|resume|watch|more info)$/i.test(s));
@@ -34,10 +38,10 @@ enum CardReadout {
 
     static let visible = #"""
         \#(common)
-        if (!catalogue()) return [];
+        if (!catalogue() || gated()) return [];
         const seen = new Set();
         return [...document.querySelectorAll('a[href*="/watch/"]')].filter(a => {
-            if (!playable(a) || seen.has(a.pathname)) return false;
+            if (seen.has(a.pathname) || !resolveCard(a)) return false;
             seen.add(a.pathname);
             return true;
         }).slice(0,40).map(entry);
@@ -47,13 +51,11 @@ enum CardReadout {
         ;(() => {
             \#(common)
             window.addEventListener('contextmenu', event => {
-                if (!event.isTrusted || !catalogue() || !event.target.closest) return;
-                const direct = event.target.closest('a[href]');
-                const options = playable(direct) ? [direct] :
-                    [...(cardFor(event.target)?.querySelectorAll('a[href*="/watch/"]') || [])].filter(playable);
-                if (options.length !== 1) return;
+                if (!event.isTrusted || !catalogue() || gated() || !event.target.closest || !enabled(event.target)) return;
+                const link = resolveCard(event.target);
+                if (!link) return;
                 event.preventDefault();
-                window.webkit.messageHandlers.queueCard.postMessage(entry(options[0]));
+                window.webkit.messageHandlers.queueCard.postMessage(entry(link));
             },true);
         })();
         """#
@@ -61,7 +63,7 @@ enum CardReadout {
     static func title(_ values: [String: String]) -> SavedTitle? {
         guard let path = values["path"], let name = values["name"] else { return nil }
         let title = SavedTitle(path: path, name: name, artwork: RecentTitle.imageURL(values["artwork"]))
-        return title.valid ? title : nil
+        return title.valid && !title.catalogue ? title : nil
     }
 }
 
