@@ -157,6 +157,15 @@ final class WatchHistory: ObservableObject {
         }
     }
 
+    // A replacement browser must establish its own profile evidence before
+    // presenting a local library. Reopening must never trigger launch autoplay.
+    func browserDiscarded() {
+        verifiedName = nil
+        lastCatalogue = nil
+        launchPending = false
+        select(profile: nil)
+    }
+
     func select(profile: String?) {
         let name = profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let key = name.isEmpty ? nil : ViewerPreferences(defaults: defaults).storageKey(for: name)

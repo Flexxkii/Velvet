@@ -21,6 +21,10 @@ final class HomeState {
     private var offsets: [String: CGPoint] = [:]
     private var previews: [String: PreviewInfo] = [:]
 
+    func discardPreviews() {
+        previews.removeAll()
+    }
+
     func reset() {
         profile = nil
         catalogue = []

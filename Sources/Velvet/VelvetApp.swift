@@ -8,9 +8,11 @@ struct VelvetApp: App {
     @State private var updates = SoftwareUpdate()
     @StateObject private var timer = SleepTimer()
     @StateObject private var menuBar = MenuBarController()
-    @StateObject private var browser = Browser()
+    @StateObject private var lifetime = BrowserLifetime()
+    private var browser: Browser { lifetime.browser }
     @StateObject private var lock = AppLock()
     @StateObject private var controls = WindowControls()
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("appearance") private var appearance = Appearance.dark
 
     private func lockWindow() {
@@ -39,9 +41,14 @@ struct VelvetApp: App {
                 }
                 .task { await updates.checkAtLaunch() }
                 .onAppear {
+                    lifetime.cancelCleanup()
                     actions.browser = browser
                     actions.controls = controls
                     actions.session.system.onAccessLock = lockWindow
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                    guard let window = note.object as? NSWindow, window === controls.window else { return }
+                    lifetime.windowClosed(window, history: actions.history, controls: controls)
                 }
                 .onDisappear {
                     actions.session.system.onAccessLock = nil
@@ -73,8 +80,15 @@ struct VelvetApp: App {
         }
         Settings {
             Group {
-                if browser.accessLocked { LockedSettings() }
-                else { Preferences(history: actions.history, browser: browser, lock: lock) }
+                if browser.accessLocked, lock.ready, !lock.enabled {
+                    Button("Reopen Velvet") { openWindow(id: "player") }
+                        .frame(width: 420, height: 190)
+                } else if browser.accessLocked { LockedSettings() }
+                else {
+                    Preferences(history: actions.history, browser: browser, lock: lock)
+                        .onAppear { lifetime.editingSettings = true }
+                        .onDisappear { lifetime.editingSettings = false }
+                }
             }
                 .preferredColorScheme(appearance.colorScheme)
                 .tint(.red)
@@ -171,7 +185,10 @@ private struct CinemaWindow: View {
             Group {
                 if let catalogue = browser.fullscreenCatalogue {
                     List(Catalogue.allCases) { page in
-                        Button(page.name, systemImage: page.symbol) { catalogue.open(page) }
+                        Button(page.name, systemImage: page.symbol) {
+                            catalogue.open(page)
+                            catalogue.requestBrowse(in: controls.window)
+                        }
                             .buttonStyle(.plain)
                     }
                     .listStyle(.sidebar)

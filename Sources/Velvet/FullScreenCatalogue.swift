@@ -29,10 +29,17 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
 
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
-    @Published private(set) var loading = true
+    @Published private(set) var loading = false
     @Published private(set) var failure: String?
-    @Published var selection: URL?
-    private var observation: AnyCancellable?
+    @Published var selection: URL? {
+        didSet {
+            if oldValue != nil, selection == nil { scheduleReleaseIfHidden() }
+        }
+    }
+    private var observations = Set<AnyCancellable>()
+    private weak var originalWindow: NSWindow?
+    private var browseRequested = false
+    private var releaseTask: Task<Void, Never>?
     @Published private(set) var webView: WKWebView?
     private var page = Catalogue.home.url
     @Published private var ready = false
@@ -116,47 +123,86 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
         return configuration
     }
 
-    func startIfVisible(in window: NSWindow?) {
-        guard !stopped, webView == nil, window?.occlusionState.contains(.visible) == true else { return }
+    // A window can briefly be visible during the Space transition. Only an
+    // explicit browse command should pay for a second Netflix document.
+    func requestBrowse(in window: NSWindow?) {
+        guard !stopped, selection == nil else { return }
+        browseRequested = webView == nil
+        startIfVisible(in: window)
+    }
+
+    private var visible: Bool {
+        (originalWindow ?? webView?.window)?.occlusionState.contains(.visible) == true
+    }
+
+    func startIfVisible(in window: NSWindow?, hiddenDelay: Duration = .seconds(60),
+                        load: @escaping @MainActor (WKWebView, URL) -> Void = { view, url in
+                            view.load(URLRequest(url: url))
+                        }) {
+        guard !stopped else { return }
+        originalWindow = window
+        guard visible else {
+            scheduleReleaseIfHidden(after: hiddenDelay)
+            return
+        }
+        releaseTask?.cancel()
+        releaseTask = nil
+        guard browseRequested, webView == nil else { return }
         let view = WKWebView(frame: .zero, configuration: Self.configuration())
-        start(view) { view, url in view.load(URLRequest(url: url)) }
+        start(view, load: load)
+    }
+
+    private func scheduleReleaseIfHidden(after delay: Duration = .seconds(60)) {
+        guard !stopped, webView != nil, !visible, selection == nil, releaseTask == nil else { return }
+        releaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.releaseTask = nil
+            self?.releaseIfHidden()
+        }
+    }
+
+    func releaseIfHidden() {
+        guard !stopped, webView != nil, !visible, selection == nil else { return }
+        releaseView()
     }
 
     func start(_ view: WKWebView, load: @escaping @MainActor (WKWebView, URL) -> Void) {
         guard !stopped, webView == nil else { return }
+        browseRequested = false
+        webView = view
         let requests = WatchRequest()
         requests.catalogue = self
         view.configuration.userContentController.add(requests, contentWorld: .page, name: "watchRequest")
         view.underPageBackgroundColor = .black
         view.navigationDelegate = self
-        view.publisher(for: \.canGoBack).assign(to: &$canGoBack)
-        view.publisher(for: \.canGoForward).assign(to: &$canGoForward)
-        view.publisher(for: \.isLoading).assign(to: &$loading)
+        view.publisher(for: \.canGoBack).sink { [weak self] in self?.canGoBack = $0 }.store(in: &observations)
+        view.publisher(for: \.canGoForward).sink { [weak self] in self?.canGoForward = $0 }.store(in: &observations)
+        view.publisher(for: \.isLoading).sink { [weak self] in self?.loading = $0 }.store(in: &observations)
         // Remember in-page searches and genre links as well as sidebar choices.
-        observation = view.publisher(for: \.url).compactMap { $0 }.removeDuplicates()
-            .sink { [weak self] url in
-                guard let self, !self.stopped else { return }
+        view.publisher(for: \.url).compactMap { $0 }.removeDuplicates()
+            .sink { [weak self, weak view] url in
+                guard let self, let view, self.webView === view else { return }
                 if Route(url) == .browse {
                     self.page = url
                     return
                 }
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async { [weak self, weak view] in
                     let route = Route(url)
-                    guard let self, !self.stopped, self.webView?.url == url else { return }
+                    guard let self, let view, self.webView === view, view.url == url else { return }
                     // A router that bypasses our hook must not leave a watch URL
                     // in the Back list. Replace this entry rather than appending.
                     if case .watch = route {
-                        self.webView?.callAsyncJavaScript("""
+                        view.callAsyncJavaScript("""
                             if (location.href === current) location.replace(previous);
                             """, arguments: ["current": url.absoluteString, "previous": self.page.absoluteString],
                             in: nil, in: .defaultClient, completionHandler: nil)
                     }
                     self.intercept(route)
                 }
-            }
-        webView = view
-        view.setAllMediaPlaybackSuspended(true) { [weak self] in
-            guard let self, !self.stopped, let view = self.webView else { return }
+            }.store(in: &observations)
+        view.setAllMediaPlaybackSuspended(true) { [weak self, weak view] in
+            guard let self, let view, self.webView === view else { return }
             self.ready = true
             load(view, self.page)
         }
@@ -164,14 +210,32 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
 
     func stop() {
         stopped = true
+        releaseView()
+        page = Catalogue.home.url
+        originalWindow = nil
+    }
+
+    private func releaseView() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        browseRequested = false
         ready = false
-        observation = nil
-        webView?.navigationDelegate = nil
-        webView?.stopLoading()
+        observations.removeAll()
+        let view = webView
+        webView = nil
+        view?.navigationDelegate = nil
+        view?.configuration.userContentController.removeScriptMessageHandler(forName: "watchRequest", contentWorld: .page)
+        view?.stopLoading()
+        view?.removeFromSuperview()
         selection = nil
+        failure = nil
+        canGoBack = false
+        canGoForward = false
+        loading = false
     }
 
     func open(_ page: Catalogue) {
+        guard !stopped, selection == nil else { return }
         self.page = page.url
         loadPage()
     }
@@ -221,6 +285,7 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
 
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard view === webView else { decisionHandler(.cancel); return }
         if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
         let route = Route(action.request.url)
         if route == .browse, action.targetFrame != nil {
@@ -234,6 +299,7 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
 
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        guard view === webView else { decisionHandler(.cancel); return }
         guard response.isForMainFrame else { decisionHandler(.allow); return }
         let route = Route(response.response.url)
         guard route == .browse, response.canShowMIMEType else {
@@ -246,7 +312,7 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: any Error) {
-        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        guard view === webView, (error as NSError).code != NSURLErrorCancelled else { return }
         selection = nil
         failure = Browser.message(for: error)
     }
@@ -256,15 +322,23 @@ final class FullScreenCatalogue: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        guard view === webView else { return }
         selection = nil
         failure = "Reload the catalogue to keep browsing."
     }
 }
 
+// SwiftUI can defer updates to a hidden window. Keep only the container in
+// its view graph so the catalogue can detach the page immediately.
 private struct CataloguePage: NSViewRepresentable {
-    let webView: WKWebView
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    @ObservedObject var catalogue: FullScreenCatalogue
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ container: NSView, context: Context) {
+        guard let page = catalogue.webView, page.superview !== container else { return }
+        page.frame = container.bounds
+        page.autoresizingMask = [.width, .height]
+        container.addSubview(page)
+    }
 }
 
 struct FullScreenBrowse: View {
@@ -275,8 +349,8 @@ struct FullScreenBrowse: View {
     var body: some View {
         ZStack {
             Color.black
-            if let view = catalogue.webView {
-                CataloguePage(webView: view)
+            if catalogue.webView != nil {
+                CataloguePage(catalogue: catalogue)
                     .accessibilityHidden(catalogue.failure != nil)
                     .allowsHitTesting(catalogue.failure == nil)
             }
@@ -290,7 +364,15 @@ struct FullScreenBrowse: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).velvetBackground()
             } else if catalogue.webView == nil {
-                ProgressView("Loading Netflix…").colorScheme(.dark)
+                ContentUnavailableView {
+                    Label("Playing in Full Screen", systemImage: "play.rectangle")
+                } description: {
+                    Text("Browse here without interrupting playback.")
+                } actions: {
+                    Button("Browse Netflix") { catalogue.requestBrowse(in: window) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).velvetBackground()
             }
         }
         .overlay(alignment: .top) {
@@ -323,9 +405,12 @@ struct FullScreenBrowse: View {
                     .disabled(!catalogue.canGoForward).help("Forward")
             }
             ToolbarItemGroup {
-                Button("Browse Netflix", systemImage: "house") { catalogue.open(.home) }.help("Browse Netflix")
+                Button("Browse Netflix", systemImage: "house") {
+                    catalogue.open(.home)
+                    catalogue.requestBrowse(in: window)
+                }.help("Browse Netflix")
                 Button("Reload Catalogue", systemImage: "arrow.clockwise", action: catalogue.reload)
-                    .help("Reload Catalogue")
+                    .disabled(catalogue.webView == nil).help("Reload Catalogue")
                 Button("Episodes", systemImage: "rectangle.stack") { browser.sheet = .episodes }
                     .disabled(!browser.canShowEpisodes).help("Episodes")
                 Button("Return to Player", systemImage: "play.rectangle") {

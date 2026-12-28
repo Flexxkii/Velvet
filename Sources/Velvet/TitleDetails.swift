@@ -114,7 +114,7 @@ struct TitleDetails: View {
     private func episodeList(_ info: PreviewInfo) -> some View {
         let played = info.episodes.compactMap { episodeProgress($0, info) }.filter { $0 >= 0.95 }.count
         let rowsByID = Dictionary(grouping: info.episodes, by: \.id)
-        return VStack(alignment: .leading, spacing: 10) {
+        return LazyVStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Episodes").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 if played > 0 { Text("\(played) of \(info.episodes.count) watched").foregroundStyle(.secondary) }
