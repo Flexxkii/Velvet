@@ -131,8 +131,8 @@ struct WelcomePanel: View {
 
     private var version: String {
         let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "1.2.0"
-        let build = info?["CFBundleVersion"] as? String ?? "13"
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.2.1"
+        let build = info?["CFBundleVersion"] as? String ?? "14"
         return "Version \(version) (\(build))"
     }
 
