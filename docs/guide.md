@@ -108,6 +108,8 @@ Enter from the standard window, Mini Player or macOS full screen. A full-screen 
 
 The window title follows the movie or episode when Netflix supplies it. With **Show in Now Playing** enabled, Velvet supplies title, timeline and available artwork to macOS. General settings let you disable artwork, turn [media keys](https://developer.apple.com/documentation/MediaPlayer/MPRemoteCommandCenter) off, keep play and pause, or add seeking with skip or track keys. macOS chooses the active media app. Use **Playback → Play or Pause** to control Velvet directly. Minimizing the window [pauses WebKit playback](https://developer.apple.com/documentation/webkit/wkwebview/pauseallmediaplayback%28completionhandler%3A%29) by default. Resume manually after restoring the window. Both options are in **Settings → General**. In **Settings → Playback**, pause on lock and keeping the display awake during playback default to on. Pause when headphones disconnect is optional. Detection depends on the lock notifications and the audio device type macOS reports. A wireless speaker can resemble a headset.
 
+If Velvet stays open after you close the player window, it can unload an idle Netflix page after five minutes, or sooner if your Mac needs memory. Reopening then loads Netflix again and checks the active profile. Minimizing the window keeps the page loaded.
+
 ### Sleep timer
 
 During a title, open **Playback → Sleep Timer** and select 15, 30, 45, 60 or 90 minutes, or the end of the current episode. Reopen this menu to check the remaining time, choose **Add 15 Minutes** or cancel. Each extension adds to the time left. End of Current Episode stays tied to the episode. The timer pauses by default. Optional quit applies to a countdown or confirmed end of playback. If Netflix advances during the credits without an explicit end, the app tries to pause the next episode and stays open. Manually switching titles near the credits can also trigger this pause.
@@ -152,7 +154,9 @@ Change six playback and privacy shortcuts in **Settings → Interface**. The edi
 
 The green window button puts the whole Velvet window in macOS full screen. Netflix’s own full-screen button moves just the player to a separate Space.
 
-While the player is fullscreen, press **⌘0** or switch back to the original Velvet window to browse Netflix. Previews stay silent. Choosing another title in the catalogue asks for confirmation before replacing the video.
+While the player is fullscreen, press **⌘0** or choose **Browse Netflix** in the original window. Velvet loads a separate catalogue only when you ask to browse. Previews stay silent. Choosing another title asks for confirmation before replacing the video.
+
+Velvet unloads the catalogue after a minute out of view, or sooner if your Mac needs memory. Press **⌘0** to reload the last catalogue page. The scroll position and Back history reset. A pending title confirmation keeps the page open.
 
 Press **⌘E** or click **Episodes** to see the current series when Netflix offers a list. If the list is read-only while the player is in another Space, choose **Show in Netflix** to make your selection in the player.
 

@@ -251,7 +251,10 @@ struct NavigationCommands: Commands {
     private var goCommands: some View {
         Group {
             if browser.fullscreenCatalogue != nil {
-                Button("Browse Netflix", action: revealCatalogueWindow)
+                Button("Browse Netflix") {
+                    revealCatalogueWindow()
+                    browser.fullscreenCatalogue?.requestBrowse(in: controls.window)
+                }
                     .keyboardShortcut("0").disabled(browser.sheet != nil)
             } else {
                 Button("Home") { browser.showLibrary(.home) }.keyboardShortcut("0").disabled(!canPresent)
@@ -285,6 +288,7 @@ struct NavigationCommands: Commands {
                     if let catalogue = browser.fullscreenCatalogue {
                         revealCatalogueWindow()
                         catalogue.open(item)
+                        catalogue.requestBrowse(in: controls.window)
                     } else if available { browser.open(item) }
                 }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))

@@ -9,7 +9,18 @@ final class Browser: NSObject, ObservableObject, WKNavigationDelegate {
     static let episode = URL(string: "https://www.netflix.com/watch/81236554")!
 
     // The persistent website data store is created only after the launch gate opens.
-    private(set) lazy var webView = makeWebView()
+    private(set) var loadedView: CinemaWebView?
+    var webView: CinemaWebView {
+        if let loadedView { return loadedView }
+        let view = makeWebView()
+        loadedView = view
+        return view
+    }
+
+    var canDiscardClosedPage: Bool {
+        loadedView != nil && fullscreenState == .notInFullscreen && openingPlayer == nil &&
+            sheet == nil && !loading && !awaitingRequestedPlay && episodeRequest == nil
+    }
     weak var replay: SmartReplay?
     private var urlObserver: AnyCancellable?
     private var fullscreenObserver: AnyCancellable?

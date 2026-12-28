@@ -28,18 +28,30 @@ struct FullScreenCatalogueTests {
         #expect(FullScreenCatalogue.Route(URL(string: address)) == .unavailable)
     }
 
-    @Test func hiddenOriginalWindowDoesNotLoadAnotherPage() {
+    @Test func hiddenOriginalWindowDefersRequestedSectionUntilVisible() async throws {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let window = CatalogueWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                                     styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         let catalogue = FullScreenCatalogue()
+        defer { catalogue.stop() }
         catalogue.startIfVisible(in: window)
         catalogue.open(.series)
+        catalogue.requestBrowse(in: window)
         #expect(catalogue.webView == nil)
         #expect(catalogue.selection == nil)
+        window.exposed = true
+        var loads: [URL] = []
+        catalogue.startIfVisible(in: window) { _, url in loads.append(url) }
+        catalogue.startIfVisible(in: window) { _, url in loads.append(url) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while loads.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(loads == [Catalogue.series.url])
     }
 
-    private func catalogueFixture(_ html: String, catalogue: FullScreenCatalogue? = nil) async throws -> WKWebView {
+    private func catalogueFixture(_ html: String, catalogue: FullScreenCatalogue? = nil,
+                                  expectedURL: URL = Catalogue.home.url) async throws -> WKWebView {
         _ = NSApplication.shared
         let configuration = FullScreenCatalogue.configuration()
         configuration.websiteDataStore = .nonPersistent()
@@ -61,13 +73,84 @@ struct FullScreenCatalogueTests {
         while (view.isLoading || view.url == nil) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        try #require(!view.isLoading && view.url == Catalogue.home.url)
+        try #require(!view.isLoading && view.url == expectedURL)
         return view
     }
 
     private final class CatalogueWindow: NSWindow {
         var ownsKeyboard = false
+        var exposed = false
         override var isKeyWindow: Bool { ownsKeyboard }
+        override var occlusionState: NSWindow.OcclusionState { exposed ? .visible : [] }
+    }
+
+    @Test func onlyExplicitBrowsingLoadsAndHiddenTimeoutRequiresFreshIntent() async throws {
+        _ = NSApplication.shared
+        let window = CatalogueWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        let catalogue = FullScreenCatalogue()
+        defer { catalogue.stop() }
+        window.exposed = true
+        catalogue.startIfVisible(in: window)
+        #expect(catalogue.webView == nil)
+        #expect(!catalogue.loading)
+
+        let view = try await catalogueFixture("<p>Catalogue</p>", catalogue: catalogue)
+        window.contentView?.addSubview(view)
+        catalogue.releaseIfHidden()
+        #expect(catalogue.webView === view)
+        window.exposed = false
+        catalogue.startIfVisible(in: window, hiddenDelay: .zero)
+        window.exposed = true
+        catalogue.startIfVisible(in: window)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(catalogue.webView === view)
+
+        window.exposed = false
+        catalogue.startIfVisible(in: window, hiddenDelay: .zero)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while catalogue.webView != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(catalogue.webView == nil)
+        #expect(view.navigationDelegate == nil)
+        #expect(view.superview == nil)
+        window.exposed = true
+        catalogue.startIfVisible(in: window)
+        #expect(catalogue.webView == nil)
+    }
+
+    @Test func pressurePreservesPendingChoiceThenRestoresOnlyLastBrowseURL() async throws {
+        let catalogue = FullScreenCatalogue()
+        defer { catalogue.stop() }
+        let oldView = try await catalogueFixture("<p>Catalogue</p>", catalogue: catalogue)
+        let search = try #require(Catalogue.search("sea+sky"))
+        _ = try await oldView.evaluateJavaScript("history.pushState({}, '', '/search?q=sea%2Bsky')")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while oldView.url != search && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(oldView.url == search)
+        let watch = try #require(URL(string: "https://www.netflix.com/watch/9000012233"))
+        catalogue.selection = watch
+        catalogue.releaseIfHidden()
+        catalogue.open(.films)
+        #expect(catalogue.webView === oldView)
+        #expect(catalogue.selection == watch)
+        catalogue.resolve(watch, confirmed: false)
+        catalogue.releaseIfHidden()
+        try #require(catalogue.webView == nil)
+        #expect(!catalogue.canGoBack && !catalogue.canGoForward && !catalogue.loading)
+
+        // Simulate delayed callbacks from the released document after reopening.
+        let restored = try await catalogueFixture("<p>Search</p>", catalogue: catalogue, expectedURL: search)
+        catalogue.webViewWebContentProcessDidTerminate(oldView)
+        catalogue.webView(oldView, didFailProvisionalNavigation: nil, withError: URLError(.timedOut))
+        #expect(catalogue.failure == nil)
+        #expect(catalogue.webView === restored)
+        catalogue.stop()
+        #expect(catalogue.webView == nil)
+        #expect(restored.navigationDelegate == nil)
     }
 
     @Test func navigationRequiresKeyCatalogueWithoutSheetOrReplacementAlert() async throws {

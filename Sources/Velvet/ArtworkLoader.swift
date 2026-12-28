@@ -42,6 +42,14 @@ enum ArtworkLoader {
         } catch { return nil }
     }
 
+    /// Round up in steps so live resizing doesn't start a download for every pixel.
+    static func posterSize(_ size: CGSize, scale: CGFloat, limit: Int) -> Int {
+        let edge = max(size.width, size.height) * scale
+        guard edge.isFinite, edge > 0 else { return 0 }
+        let step: CGFloat = limit > 512 ? 256 : 64
+        return Int(min(CGFloat(limit), (edge / step).rounded(.up) * step))
+    }
+
     static func thumbnail(_ data: Data, maxPixelSize: Int = 512) -> CGImage? {
         guard data.count <= limit, let image = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
@@ -60,18 +68,39 @@ struct PosterImage<Placeholder: View>: View {
     let url: URL?
     var maxPixelSize = 512
     @ViewBuilder let placeholder: () -> Placeholder
-    @State private var poster: (url: URL, image: CGImage)?
+    @Environment(\.displayScale) private var scale
+    @State private var poster: (url: URL, pixels: Int, image: CGImage)?
+
+    private struct Request: Equatable {
+        let url: URL?
+        let pixels: Int
+    }
 
     var body: some View {
-        if let poster, poster.url == url {
-            Image(decorative: poster.image, scale: 1).resizable().scaledToFill()
-        } else {
-            placeholder().task(id: url) {
-                poster = nil
-                guard let url, let image = await ArtworkLoader.load(url, maxPixelSize: maxPixelSize),
+        GeometryReader { geometry in
+            let pixels = ArtworkLoader.posterSize(geometry.size, scale: scale, limit: maxPixelSize)
+            ZStack {
+                if let poster, poster.url == url {
+                    Image(decorative: poster.image, scale: 1).resizable().scaledToFill()
+                } else {
+                    placeholder()
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .task(id: Request(url: url, pixels: pixels)) {
+                guard !Task.isCancelled else { return }
+                if poster?.url != url { poster = nil }
+                guard let url, pixels > (poster?.pixels ?? 0) else { return }
+                // Keep showing the same title while the window grows. Shrinking needs no download.
+                if poster != nil {
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                }
+                guard let image = await ArtworkLoader.load(url, maxPixelSize: pixels),
                       !Task.isCancelled else { return }
-                poster = (url, image)
+                poster = (url, pixels, image)
             }
         }
+        // Lazy stacks can keep a row's state after it leaves the viewport.
+        .onDisappear { poster = nil }
     }
 }

@@ -229,7 +229,7 @@ struct DiscoveryShelves: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        LazyVStack(alignment: .leading, spacing: 20) {
             HStack {
                 Text("Discover").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
