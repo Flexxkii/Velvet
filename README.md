@@ -18,16 +18,16 @@
 **Velvet** is an independent Mac app for watching Netflix. Browse your library while an episode plays in the corner, bookmark a favourite scene, or replay a line you missed with subtitles just for those few seconds.
 
 <p align="center">
-  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.2.1/Velvet-1.2.1-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.2.1 for Apple silicon (unnotarized DMG)"></a><br>
+  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.2.2/Velvet-1.2.2-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.2.2 for Apple silicon (unnotarized DMG)"></a><br>
   <strong>Unnotarized</strong> · Apple&nbsp;silicon · macOS&nbsp;14+<br>
-  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.2.1">v1.2.1 and checksum</a> · <a href="#build-and-run">Build from source</a>
+  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.2.2">v1.2.2 and checksum</a> · <a href="#build-and-run">Build from source</a>
 </p>
 
 ![Velvet 1.1 in OLED mode with the New & Popular catalogue and a customized sidebar](docs/images/home.png)
 
-### New in Velvet 1.2.1
+### New in Velvet 1.2.2
 
-**Up Next** now keeps an episode in your queue if Netflix plays a trailer or opens a different episode. Search puts exact matches from your library first. If Velvet can’t read your library or privacy settings, it hides personal data and pauses automatic history recording. You can [retry loading or reset damaged data](docs/guide.md#profile-data) in Settings.
+Velvet uses less memory during fullscreen playback by loading the separate Netflix catalogue only when you open it. Recommendations and episode lists load artwork as you scroll and release it when it moves offscreen.
 
 ### Fullscreen playback
 
@@ -37,7 +37,7 @@ Choose **Return to Player** to switch back to the fullscreen video or **Exit Ful
 
 ## Installation
 
-The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.1/Velvet-1.2.1-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** macOS may [block Velvet on first launch](#if-macos-blocks-velvet). You can also [build it locally](#build-and-run).
+The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.2/Velvet-1.2.2-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** macOS may [block Velvet on first launch](#if-macos-blocks-velvet). You can also [build it locally](#build-and-run).
 
 1. Open the DMG and drag **Velvet** onto **Applications**.
 2. Eject the disk image and open Velvet from Applications.
