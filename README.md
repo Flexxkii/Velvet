@@ -27,7 +27,7 @@
 
 ### New in Velvet 1.2.1
 
-**Up Next** now keeps an episode in your queue if Netflix plays a trailer or opens a different episode. Search puts exact matches from your library first. If Velvet can’t read your library or privacy settings, it hides personal data and pauses automatic history recording. You can [retry or recover your data](docs/guide.md#profile-data) in Settings.
+**Up Next** now keeps an episode in your queue if Netflix plays a trailer or opens a different episode. Search puts exact matches from your library first. If Velvet can’t read your library or privacy settings, it hides personal data and pauses automatic history recording. You can [retry loading or reset damaged data](docs/guide.md#profile-data) in Settings.
 
 ### Fullscreen playback
 
