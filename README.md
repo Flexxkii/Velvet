@@ -18,22 +18,26 @@
 **Velvet** is an independent Mac app for watching Netflix. Browse your library while an episode plays in the corner, bookmark a favourite scene, or replay a line you missed with subtitles just for those few seconds.
 
 <p align="center">
-  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.2.0/Velvet-1.2.0-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.2.0 for Apple silicon (unnotarized DMG)"></a><br>
+  <a href="https://github.com/Flexxkii/Velvet/releases/download/v1.2.1/Velvet-1.2.1-arm64-unnotarized.dmg"><img src="docs/images/download.svg" width="270" alt="Download Velvet 1.2.1 for Apple silicon (unnotarized DMG)"></a><br>
   <strong>Unnotarized</strong> · Apple&nbsp;silicon · macOS&nbsp;14+<br>
-  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.2.0">v1.2.0 and checksum</a> · <a href="#build-and-run">Build from source</a>
+  <a href="https://github.com/Flexxkii/Velvet/releases/tag/v1.2.1">v1.2.1 and checksum</a> · <a href="#build-and-run">Build from source</a>
 </p>
 
 ![Velvet 1.1 in OLED mode with the New & Popular catalogue and a customized sidebar](docs/images/home.png)
 
-### New in Velvet 1.2
+### New in Velvet 1.2.1
 
-Velvet **1.2.0** fixes a blank screen that could appear when you paused a fullscreen video. While Netflix’s player is in full screen, press **⌘0** to browse Netflix in the original window or **⌘E** to see episodes. Previews stay silent, and Velvet asks before replacing your video with another title from the catalogue.
+**Up Next** now keeps an episode in your queue if Netflix plays a trailer or opens a different episode. Search puts exact matches from your library first. If Velvet can’t read your library or privacy settings, it hides personal data and pauses automatic history recording. You can [retry loading or reset damaged data](docs/guide.md#profile-data) in Settings.
+
+### Fullscreen playback
+
+While Netflix’s player is in full screen, press **⌘0** to browse Netflix in the original window or **⌘E** to see episodes. Previews stay silent, and Velvet asks before replacing your video with another title from the catalogue.
 
 Choose **Return to Player** to switch back to the fullscreen video or **Exit Full Screen** to bring it into the window. [Learn more about fullscreen playback](docs/guide.md#keyboard-shortcuts).
 
 ## Installation
 
-The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.0/Velvet-1.2.0-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** macOS may [block Velvet on first launch](#if-macos-blocks-velvet). You can also [build it locally](#build-and-run).
+The [download](https://github.com/Flexxkii/Velvet/releases/download/v1.2.1/Velvet-1.2.1-arm64-unnotarized.dmg) is for Macs with Apple silicon. **Velvet is ad hoc signed and unnotarized.** macOS may [block Velvet on first launch](#if-macos-blocks-velvet). You can also [build it locally](#build-and-run).
 
 1. Open the DMG and drag **Velvet** onto **Applications**.
 2. Eject the disk image and open Velvet from Applications.
